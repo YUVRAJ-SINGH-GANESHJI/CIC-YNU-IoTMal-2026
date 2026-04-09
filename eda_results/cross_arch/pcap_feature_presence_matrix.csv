@@ -1,0 +1,41 @@
+feature,in_arm,in_mips,in_mipsel,in_X86,present_in_all_arch
+ARP,True,True,True,True,True
+AVG,True,True,True,True,True
+DHCP,True,True,True,True,True
+DNS,True,True,True,True,True
+HTTP,True,True,True,True,True
+HTTPS,True,True,True,True,True
+Hash,True,True,True,True,True
+Header_Length,True,True,True,True,True
+IAT,True,True,True,True,True
+ICMP,True,True,True,True,True
+IGMP,True,True,True,True,True
+IPv,True,True,True,True,True
+IRC,True,True,True,True,True
+LLC,True,True,True,True,True
+Max,True,True,True,True,True
+Min,True,True,True,True,True
+Number,True,True,True,True,True
+Protocol Type,True,True,True,True,True
+Rate,True,True,True,True,True
+SMTP,True,True,True,True,True
+SSH,True,True,True,True,True
+Std,True,True,True,True,True
+TCP,True,True,True,True,True
+Telnet,True,True,True,True,True
+Time_To_Live,True,True,True,True,True
+Tot size,True,True,True,True,True
+Tot sum,True,True,True,True,True
+UDP,True,True,True,True,True
+Variance,True,True,True,True,True
+ack_count,True,True,True,True,True
+ack_flag_number,True,True,True,True,True
+cwr_flag_number,True,True,True,True,True
+ece_flag_number,True,True,True,True,True
+fin_count,True,True,True,True,True
+fin_flag_number,True,True,True,True,True
+psh_flag_number,True,True,True,True,True
+rst_count,True,True,True,True,True
+rst_flag_number,True,True,True,True,True
+syn_count,True,True,True,True,True
+syn_flag_number,True,True,True,True,True

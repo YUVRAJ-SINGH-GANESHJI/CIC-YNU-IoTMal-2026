@@ -1,0 +1,43 @@
+feature,duckdb_type,null,key,default,extra,architecture,modality,is_target
+Header_Length,DOUBLE,YES,,,,arm,pcap,False
+Protocol Type,BIGINT,YES,,,,arm,pcap,False
+Time_To_Live,DOUBLE,YES,,,,arm,pcap,False
+Rate,DOUBLE,YES,,,,arm,pcap,False
+fin_flag_number,DOUBLE,YES,,,,arm,pcap,False
+syn_flag_number,DOUBLE,YES,,,,arm,pcap,False
+rst_flag_number,DOUBLE,YES,,,,arm,pcap,False
+psh_flag_number,DOUBLE,YES,,,,arm,pcap,False
+ack_flag_number,DOUBLE,YES,,,,arm,pcap,False
+ece_flag_number,DOUBLE,YES,,,,arm,pcap,False
+cwr_flag_number,DOUBLE,YES,,,,arm,pcap,False
+ack_count,BIGINT,YES,,,,arm,pcap,False
+syn_count,BIGINT,YES,,,,arm,pcap,False
+fin_count,BIGINT,YES,,,,arm,pcap,False
+rst_count,BIGINT,YES,,,,arm,pcap,False
+HTTP,DOUBLE,YES,,,,arm,pcap,False
+HTTPS,DOUBLE,YES,,,,arm,pcap,False
+DNS,DOUBLE,YES,,,,arm,pcap,False
+Telnet,DOUBLE,YES,,,,arm,pcap,False
+SMTP,DOUBLE,YES,,,,arm,pcap,False
+SSH,DOUBLE,YES,,,,arm,pcap,False
+IRC,DOUBLE,YES,,,,arm,pcap,False
+TCP,DOUBLE,YES,,,,arm,pcap,False
+UDP,DOUBLE,YES,,,,arm,pcap,False
+DHCP,DOUBLE,YES,,,,arm,pcap,False
+ARP,DOUBLE,YES,,,,arm,pcap,False
+ICMP,DOUBLE,YES,,,,arm,pcap,False
+IGMP,DOUBLE,YES,,,,arm,pcap,False
+IPv,DOUBLE,YES,,,,arm,pcap,False
+LLC,DOUBLE,YES,,,,arm,pcap,False
+Tot sum,BIGINT,YES,,,,arm,pcap,False
+Min,BIGINT,YES,,,,arm,pcap,False
+Max,BIGINT,YES,,,,arm,pcap,False
+AVG,DOUBLE,YES,,,,arm,pcap,False
+Std,DOUBLE,YES,,,,arm,pcap,False
+Tot size,DOUBLE,YES,,,,arm,pcap,False
+IAT,DOUBLE,YES,,,,arm,pcap,False
+Number,BIGINT,YES,,,,arm,pcap,False
+Variance,DOUBLE,YES,,,,arm,pcap,False
+Hash,VARCHAR,YES,,,,arm,pcap,False
+MalwareFamily,VARCHAR,YES,,,,arm,pcap,True
+Arch,VARCHAR,YES,,,,arm,pcap,True

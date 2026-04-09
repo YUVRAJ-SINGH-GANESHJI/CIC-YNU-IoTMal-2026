@@ -1,0 +1,109 @@
+# ============================================================================
+# CIC-YNU-IoTMal Dataset 2026 - GitIgnore Configuration
+# ============================================================================
+# This configuration ensures only source code and documentation are tracked,
+# while all large data files and outputs are excluded.
+
+# ============================================================================
+# DATA FOLDERS - EXCLUDE (large binary files, should not be in repo)
+# ============================================================================
+/arm/
+/mips/
+/mipsel/
+/X86/
+/zips/
+/data/
+
+# ============================================================================
+# EDA AND ANALYSIS OUTPUTS - EXCLUDE
+# ============================================================================
+#/eda_results/
+/feature_reports/
+/profiling_reports/
+analysis_profiling.py
+extracted_pdfs.txt
+
+# ============================================================================
+# EXTERNAL CODEBASE - EXCLUDE (reference, not part of this project)
+# ============================================================================
+/codebase/
+/supplementary/
+
+# ============================================================================
+# PYTHON ENVIRONMENT & CACHE - EXCLUDE
+# ============================================================================
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+pip-wheel-metadata/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual environments
+venv/
+env/
+ENV/
+.venv
+.env
+.env.local
+
+# ============================================================================
+# IDE & EDITOR - EXCLUDE
+# ============================================================================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.sublime-project
+*.sublime-workspace
+
+# ============================================================================
+# OS-SPECIFIC FILES - EXCLUDE
+# ============================================================================
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+
+# ============================================================================
+# JUPYTER & NOTEBOOKS - EXCLUDE
+# ============================================================================
+.ipynb_checkpoints/
+*.ipynb
+
+# ============================================================================
+# LOGS & TEMP - EXCLUDE
+# ============================================================================
+*.log
+*.tmp
+*.bak
+*.swp
+
+# ============================================================================
+# KEEP THESE FILES
+# ============================================================================
+!README.md
+!.gitignore
+!EDAprofiling.py
+!CROSS_ARCH_ML_README.md
+!requirements.txt

@@ -1,0 +1,43 @@
+feature,duckdb_type,null,key,default,extra,architecture,modality,is_target
+Header_Length,DOUBLE,YES,,,,mipsel,pcap,False
+Protocol Type,BIGINT,YES,,,,mipsel,pcap,False
+Time_To_Live,DOUBLE,YES,,,,mipsel,pcap,False
+Rate,DOUBLE,YES,,,,mipsel,pcap,False
+fin_flag_number,DOUBLE,YES,,,,mipsel,pcap,False
+syn_flag_number,DOUBLE,YES,,,,mipsel,pcap,False
+rst_flag_number,DOUBLE,YES,,,,mipsel,pcap,False
+psh_flag_number,DOUBLE,YES,,,,mipsel,pcap,False
+ack_flag_number,DOUBLE,YES,,,,mipsel,pcap,False
+ece_flag_number,DOUBLE,YES,,,,mipsel,pcap,False
+cwr_flag_number,DOUBLE,YES,,,,mipsel,pcap,False
+ack_count,BIGINT,YES,,,,mipsel,pcap,False
+syn_count,BIGINT,YES,,,,mipsel,pcap,False
+fin_count,BIGINT,YES,,,,mipsel,pcap,False
+rst_count,BIGINT,YES,,,,mipsel,pcap,False
+HTTP,DOUBLE,YES,,,,mipsel,pcap,False
+HTTPS,DOUBLE,YES,,,,mipsel,pcap,False
+DNS,DOUBLE,YES,,,,mipsel,pcap,False
+Telnet,DOUBLE,YES,,,,mipsel,pcap,False
+SMTP,DOUBLE,YES,,,,mipsel,pcap,False
+SSH,DOUBLE,YES,,,,mipsel,pcap,False
+IRC,DOUBLE,YES,,,,mipsel,pcap,False
+TCP,DOUBLE,YES,,,,mipsel,pcap,False
+UDP,DOUBLE,YES,,,,mipsel,pcap,False
+DHCP,DOUBLE,YES,,,,mipsel,pcap,False
+ARP,DOUBLE,YES,,,,mipsel,pcap,False
+ICMP,DOUBLE,YES,,,,mipsel,pcap,False
+IGMP,DOUBLE,YES,,,,mipsel,pcap,False
+IPv,DOUBLE,YES,,,,mipsel,pcap,False
+LLC,DOUBLE,YES,,,,mipsel,pcap,False
+Tot sum,BIGINT,YES,,,,mipsel,pcap,False
+Min,BIGINT,YES,,,,mipsel,pcap,False
+Max,BIGINT,YES,,,,mipsel,pcap,False
+AVG,DOUBLE,YES,,,,mipsel,pcap,False
+Std,DOUBLE,YES,,,,mipsel,pcap,False
+Tot size,DOUBLE,YES,,,,mipsel,pcap,False
+IAT,DOUBLE,YES,,,,mipsel,pcap,False
+Number,BIGINT,YES,,,,mipsel,pcap,False
+Variance,DOUBLE,YES,,,,mipsel,pcap,False
+Hash,VARCHAR,YES,,,,mipsel,pcap,False
+MalwareFamily,VARCHAR,YES,,,,mipsel,pcap,True
+Arch,VARCHAR,YES,,,,mipsel,pcap,True

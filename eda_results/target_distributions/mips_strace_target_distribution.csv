@@ -1,0 +1,6 @@
+target_value,count,pct,architecture,modality
+Mirai,22949149,0.7651279489733086,mips,strace
+Benign,6592302,0.21978830275025188,mips,strace
+DarkNexus,286968,0.009567554651415284,mips,strace
+Gafgyt,160459,0.00534972628241283,mips,strace
+Generic,4993,0.00016646734261142884,mips,strace

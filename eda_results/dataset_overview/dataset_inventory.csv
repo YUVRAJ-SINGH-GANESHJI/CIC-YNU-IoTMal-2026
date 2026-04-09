@@ -1,0 +1,13 @@
+architecture,modality,file_path,rows,columns_total_including_targets,features_excluding_targets,target_selected,has_MalwareFamily,has_ARCH,sample_size_used,sample_strategy
+X86,pcap,C:\Users\yuvra\Downloads\CIC 2026\X86\Parquet Format\pcap.parquet,455641,42,40,MalwareFamily,True,True,455641,full
+X86,sar,C:\Users\yuvra\Downloads\CIC 2026\X86\Parquet Format\sar.parquet,529212,411,409,MalwareFamily,True,True,320000,reservoir
+X86,strace,C:\Users\yuvra\Downloads\CIC 2026\X86\Parquet Format\strace.parquet,25854653,135,133,MalwareFamily,True,True,3000000,reservoir
+arm,pcap,C:\Users\yuvra\Downloads\CIC 2026\arm\Parquet Format\pcap.parquet,737651,42,40,MalwareFamily,True,True,500000,reservoir
+arm,sar,C:\Users\yuvra\Downloads\CIC 2026\arm\Parquet Format\sar.parquet,645518,463,461,MalwareFamily,True,True,320000,reservoir
+arm,strace,C:\Users\yuvra\Downloads\CIC 2026\arm\Parquet Format\strace.parquet,21989296,134,132,MalwareFamily,True,True,3000000,reservoir
+mips,pcap,C:\Users\yuvra\Downloads\CIC 2026\mips\Parquet Format\pcap.parquet,870017,42,40,MalwareFamily,True,True,500000,reservoir
+mips,sar,C:\Users\yuvra\Downloads\CIC 2026\mips\Parquet Format\sar.parquet,430540,394,392,MalwareFamily,True,True,320000,reservoir
+mips,strace,C:\Users\yuvra\Downloads\CIC 2026\mips\Parquet Format\strace.parquet,29993871,130,128,MalwareFamily,True,True,3000000,reservoir
+mipsel,pcap,C:\Users\yuvra\Downloads\CIC 2026\mipsel\Parquet Format\pcap.parquet,1104016,42,40,MalwareFamily,True,True,500000,reservoir
+mipsel,sar,C:\Users\yuvra\Downloads\CIC 2026\mipsel\Parquet Format\sar.parquet,516679,394,392,MalwareFamily,True,True,320000,reservoir
+mipsel,strace,C:\Users\yuvra\Downloads\CIC 2026\mipsel\Parquet Format\strace.parquet,27622368,132,130,MalwareFamily,True,True,3000000,reservoir

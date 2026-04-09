@@ -1,0 +1,5 @@
+architecture,pcap,sar,strace
+X86,40,409,133
+arm,40,461,132
+mips,40,392,128
+mipsel,40,392,130

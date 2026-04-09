@@ -1,0 +1,7 @@
+target_value,count,pct,architecture,modality
+Mirai,602510,0.6925266977541819,mips,pcap
+Unknown,149133,0.17141389191245687,mips,pcap
+Benign,83968,0.09651305664142194,mips,pcap
+Gafgyt,19580,0.022505307367557185,mips,pcap
+DarkNexus,13578,0.015606591595336642,mips,pcap
+Generic,1248,0.0014344547290455244,mips,pcap
