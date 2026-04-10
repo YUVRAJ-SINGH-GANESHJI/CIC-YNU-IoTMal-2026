@@ -73,29 +73,29 @@ Main pipeline blocks:
 
 ```mermaid
 flowchart TD
-	A0[IoT Malware Samples] --> A1[sandbox-manager]
-	A1 --> A2[sandbox-worker + QEMU per architecture]
-	A2 --> A3[strace.log + sar.out + network.pcap + qemu.log]
+    A0[IoT Malware Samples] --> A1[sandbox-manager]
+    A1 --> A2[sandbox-worker + QEMU<br>per architecture]
+    A2 --> A3[strace.log + sar.out +<br>network.pcap + qemu.log]
 
-	A3 --> B1[Dataset Packaging: CSV and Parquet]
-	B1 --> B2[Parquet Source of Truth]
+    A3 --> B1[Dataset Packaging:<br>CSV and Parquet]
+    B1 --> B2[Parquet Source of Truth]
 
-	B2 --> C1[02_create_cross_arch_splits.py]
-	C1 --> C2[Split Manifests per Experiment]
+    B2 --> C1[02_create_cross_arch_splits.py]
+    C1 --> C2[Split Manifests<br>per Experiment]
 
-	B2 --> D1[Sample-Level Aggregation by hash]
-	C2 --> D1
-	D1 --> D2[Train-Only Feature Selection]
-	D2 --> D3[Optional Strace N-Grams from Train Split]
-	D3 --> E1[Train Unimodal Models: CatBoost + LightGBM]
+    B2 --> D1[Sample-Level Aggregation<br>by hash]
+    C2 --> D1
+    D1 --> D2[Train-Only Feature Selection]
+    D2 --> D3[Optional Strace N-Grams<br>from Train Split]
+    D3 --> E1[Train Unimodal Models:<br>CatBoost + LightGBM]
 
-	E1 --> E2[Validation/Test Probabilities per Modality]
-	E2 --> E3[Late Fusion Meta-Model]
-	E3 --> F1[Test Evaluation on Held-Out Architectures]
+    E1 --> E2[Validation/Test Probabilities<br>per Modality]
+    E2 --> E3[Late Fusion Meta-Model]
+    E3 --> F1[Test Evaluation on<br>Held-Out Architectures]
 
-	F1 --> G1[Multiclass Metrics + Confusion Matrix]
-	F1 --> G2[Derived Binary Metrics: Malware vs Benign]
-	F1 --> G3[Predictions + Models + Timings + Logs]
+    F1 --> G1[Multiclass Metrics +<br>Confusion Matrix]
+    F1 --> G2[Derived Binary Metrics:<br>Malware vs Benign]
+    F1 --> G3[Predictions + Models +<br>Timings + Logs]
 ```
 
 ## 3) Step-by-Step Workflow (Input -> Process -> Output)
