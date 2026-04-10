@@ -1,9 +1,0 @@
-target_value,count,pct,architecture,modality
-Benign,251242,0.4862632311357729,mipsel,sar
-Mirai,130185,0.25196495309466804,mipsel,sar
-Unknown,129754,0.2511307794588129,mipsel,sar
-DarkNexus,3376,0.00653403757458693,mipsel,sar
-Gafgyt,1599,0.0030947648346458826,mipsel,sar
-Generic,342,0.0006619196832075621,mipsel,sar
-Agent,96,0.00018580201633896482,mipsel,sar
-Rudedevil,85,0.00016451220196679175,mipsel,sar

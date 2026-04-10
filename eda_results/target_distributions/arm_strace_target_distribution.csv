@@ -1,8 +1,0 @@
-target_value,count,pct,architecture,modality
-Mirai,20323388,0.9242400484308365,arm,strace
-Benign,878657,0.039958396121458364,arm,strace
-DarkNexus,505006,0.022965992180922937,arm,strace
-Generic,149191,0.006784710160798236,arm,strace
-Gafgyt,84316,0.0038344110698223352,arm,strace
-Tsunami,48718,0.002215532502723143,arm,strace
-Agent,20,9.095334384511446e-07,arm,strace

@@ -1,0 +1,33 @@
+{
+  "experiment_id": "exp01",
+  "manifest_path": "C:\\Users\\yuvra\\Downloads\\CIC 2026\\cross_arch_ml\\data\\splits\\manifests\\exp01_train-arm-mips__test-mipsel-X86\\split_manifest.csv",
+  "base_path": "C:\\Users\\yuvra\\Downloads\\CIC 2026",
+  "result_dir": "C:\\Users\\yuvra\\Downloads\\CIC 2026\\cross_arch_ml\\results\\stage1_trial_exp01_train-arm-mips__test-mipsel-X86",
+  "train_arches": [
+    "arm",
+    "mips"
+  ],
+  "test_arches": [
+    "mipsel",
+    "X86"
+  ],
+  "modalities": [
+    "pcap",
+    "sar",
+    "strace"
+  ],
+  "models": [
+    "catboost",
+    "lightgbm"
+  ],
+  "feature_threshold": 0.4,
+  "use_gpu": true,
+  "random_seed": 42,
+  "gpu_runtime": {
+    "torch_available": true,
+    "torch_cuda_available": true,
+    "torch_cuda_device_count": 1,
+    "torch_cuda_device_name": "NVIDIA GeForce RTX 3060 Laptop GPU"
+  },
+  "started_at_epoch": 1775780482.592013
+}

@@ -1,0 +1,27 @@
+{
+  "status": "success",
+  "total_seconds": 41.5851,
+  "successful_model_runs": 1,
+  "failed_steps": 0,
+  "result_dir": "C:\\Users\\yuvra\\Downloads\\CIC 2026\\cross_arch_ml\\results\\stage1_trial_smoke_exp01_pcap_lgbm_v2",
+  "best_result": {
+    "modality": "pcap",
+    "model": "lightgbm",
+    "feature_count": 102,
+    "rows_train": 8246,
+    "rows_val": 2062,
+    "rows_test": 9965,
+    "train_seconds": 31.0465,
+    "eval_seconds": 0.1674,
+    "backend": "GPU",
+    "gpu_exception": "",
+    "macro_f1": 0.23480974017317652,
+    "weighted_f1": 0.7654671202861548,
+    "balanced_accuracy": 0.2545463973777836,
+    "accuracy": 0.8286001003512293,
+    "binary_f1_malware": 0.9872894492094657,
+    "binary_recall_malware": 0.9780917280917281,
+    "binary_roc_auc_malware": 0.9942793252181168,
+    "binary_pr_auc_malware": 0.9957737966690104
+  }
+}

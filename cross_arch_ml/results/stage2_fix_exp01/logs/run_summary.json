@@ -1,0 +1,28 @@
+{
+  "status": "success",
+  "total_seconds": 1969.3331,
+  "successful_unimodal_runs": 6,
+  "failed_steps": 0,
+  "fusion_success": true,
+  "result_dir": "C:\\Users\\yuvra\\Downloads\\CIC 2026\\cross_arch_ml\\results\\stage2_fix_exp01",
+  "best_unimodal": {
+    "modality": "strace",
+    "model": "lightgbm",
+    "feature_count": 2100,
+    "rows_train": 7369,
+    "rows_val": 1843,
+    "rows_test": 8415,
+    "train_seconds": 49.289,
+    "backend": "GPU",
+    "gpu_exception": "",
+    "val_macro_f1": 0.5594592811843978,
+    "test_macro_f1": 0.4766662462581704,
+    "test_weighted_f1": 0.9879531229411251,
+    "test_balanced_accuracy": 0.5055637631632617,
+    "test_accuracy": 0.988116458704694,
+    "test_binary_f1_malware": 0.9996999699969997,
+    "test_binary_recall_malware": 0.9994001199760048,
+    "test_binary_roc_auc_malware": 1.0,
+    "test_binary_pr_auc_malware": 1.0
+  }
+}

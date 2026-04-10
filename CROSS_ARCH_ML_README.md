@@ -1,199 +1,201 @@
 # Cross-Architecture ML Workflow (CIC 2026)
 
-This document defines a leakage-safe workflow for cross-architecture malware modeling using the CIC 2026 Parquet data.
+This document defines a robust, leakage-safe workflow for cross-architecture malware modeling using CIC 2026 Parquet data only.
 
-## Goal
+## Scope
 
-Train on any 2 architectures and test on the remaining 2, then predict:
-- Malware family (`MalwareFamily`) as multiclass target (primary task)
-- Benign vs malware as binary target (secondary task)
+- Use Parquet files only.
+- Do not train from CSV exports.
+- Primary task: multiclass MalwareFamily prediction.
+- Secondary task: binary benign vs malware prediction.
 
-Architectures:
-- `arm`
-- `mips`
-- `mipsel`
-- `X86`
+Architectures: arm, mips, mipsel, X86
+Modalities: pcap, sar, strace
 
-Modalities:
-- `pcap`
-- `sar`
-- `strace`
+## Problem Reality From EDA
 
-## Important Data Reality
+- Feature spaces are not identical across architectures.
+- Modalities have different row granularities, so raw row-wise merge is unsafe.
+- Current overlap summary:
+1. pcap: union 40, intersection 40, Jaccard 1.0
+2. sar: union 518, intersection 332, Jaccard 0.6409
+3. strace: union 182, intersection 88, Jaccard 0.4835
 
-From your current inventory, `strace` has far more rows than `sar` and different feature counts. This means the modalities are not at the same row granularity and should not be naively row-merged.
+Interpretation:
+- pcap is schema-stable across architectures.
+- sar and strace are only partially shared, so feature compatibility must be enforced before training.
 
-Use these files as truth for your local dataset:
-- `eda_results/dataset_overview/dataset_inventory.csv`
-- `eda_results/dataset_overview/feature_counts_by_architecture_and_modality.csv`
-- `eda_results/dataset_overview/sample_usage_by_architecture_and_modality.csv`
+## What, Why, How (End-to-End)
 
-## Recommended Strategy
+### 1) Data Keys and Sample Identity
 
-Use **sample-level aggregation + modality-specific models + late fusion**.
-
-Do this instead of directly concatenating raw `pcap + sar + strace` rows.
+What:
+- Use Hash only as a sample identifier and grouping key.
 
 Why:
-- Row granularity differs across modalities.
-- Direct row merge causes alignment errors and hidden leakage.
-- Late fusion is robust when one modality is missing/noisy.
+- The same malware sample can produce many rows in each modality.
+- You need one stable key to aggregate and align samples.
 
-## Leakage-Safe Rules (non-negotiable)
+How:
+- Group records by Hash during feature aggregation.
+- Never use Hash as an ML feature column.
 
-1. Split by architecture first, before any training-time transformations.
-2. Never fit scalers/imputers/feature selection on test architectures.
-3. Never use target columns (`MalwareFamily`, `ARCH`, `Arch`) as features.
-4. Do not leak IDs (`Hash`) into model features.
-5. Use `Hash` only as join/group key.
-6. If `Unknown` labels are excluded, do it consistently and log counts.
-7. If the same `Hash` appears across train and test partitions, drop or isolate to prevent memorization leakage.
-8. Hyperparameter tuning must use train architectures only.
-9. If using stacking/fusion, train the meta-model on out-of-fold predictions from train data only.
-10. Keep a split manifest file and reuse it across all experiments.
+### 2) Sample-Level Aggregation (per architecture, per modality)
 
-## Target Definition
+What:
+- Convert event-level rows into one row per sample Hash.
 
-Primary target:
-- `MalwareFamily` (multiclass)
+Why:
+- pcap, sar, and strace have different row counts and cannot be merged row-by-row.
 
-Secondary binary target:
-- `is_benign` derived from `MalwareFamily`
-- Example mapping: benign labels contain `benign` or `normal` (case-insensitive)
+How:
+- For each numeric feature, compute summary stats per Hash:
+  - mean, std, min, max, p25, p50, p75, p95, nonzero_rate
+- Keep metadata columns for later joins and evaluation:
+  - Hash, MalwareFamily, Arch
 
-About `ARCH`:
-- Use it for analysis/reporting.
-- Do not feed it as a model feature for cross-architecture generalization testing.
+### 3) Fixed Split Manifest (before any model training)
 
-## Cross-Architecture Split Matrix (2 train, 2 test)
+What:
+- Create one reusable manifest that assigns each Hash to train or validation inside training architectures.
 
-Run all six combinations:
+Why:
+- Prevent leakage.
+- Keep splits reproducible.
+- Ensure pcap/sar/strace stay aligned for the same sample.
 
-1. Train: `arm,mips` -> Test: `mipsel,X86`
-2. Train: `arm,mipsel` -> Test: `mips,X86`
-3. Train: `arm,X86` -> Test: `mips,mipsel`
-4. Train: `mips,mipsel` -> Test: `arm,X86`
-5. Train: `mips,X86` -> Test: `arm,mipsel`
-6. Train: `mipsel,X86` -> Test: `arm,mips`
+How:
+1. For each experiment, define train architectures and test architectures.
+2. Collect unique Hash values from train architectures only.
+3. Do stratified split by MalwareFamily on train architectures:
+   - 80% train
+   - 20% validation
+4. Assign all Hash from test architectures to test.
+5. Save manifest and reuse it for all models in that experiment.
 
-## End-to-End Flow
+Recommended manifest columns:
+- hash
+- arch
+- malwarefamily
+- split (train, val, test)
+- train_arch_pair
+- experiment_id
 
-### Step 1: Build sample-level tables per modality
+Critical rule:
+- A given Hash must be in exactly one split for an experiment. Never in both train and val.
 
-For each modality and architecture:
-- Group by `Hash` (and keep `MalwareFamily`, `Arch` as labels/meta)
-- Aggregate numeric features with robust stats:
-  - `mean`, `std`, `min`, `max`, `p25`, `p50`, `p75`, `p95`, `nonzero_rate`
-- Save outputs as sample-level feature tables:
-  - `features_pcap_sample.parquet`
-  - `features_sar_sample.parquet`
-  - `features_strace_sample.parquet`
+### 4) Feature Selection (strictly train-side)
 
-### Step 2: Create split manifest
+What:
+- Select robust features in two stages.
 
-Create one CSV listing each sample hash and split assignment:
-- `hash`
-- `train_arch_pair`
-- `split` (`train` or `test`)
-- `arch`
-- `MalwareFamily`
+Why:
+- Maintain architecture compatibility.
+- Avoid selecting features using test information.
 
-This file becomes your source of truth for reproducibility.
+How:
+1. Stage A: intersection filter by modality (global compatibility)
+   - pcap: keep shared 40
+   - sar: keep shared 332
+   - strace: keep shared 88
+2. Stage B: quality filter using combined_score from train architectures only
+   - Example experiment: train arm+mips, test mipsel+X86
+   - Compute per-feature train score by averaging only:
+     - arm_<modality>_feature_ranking.csv
+     - mips_<modality>_feature_ranking.csv
+   - Apply threshold on that train-only score (for example >0.4)
+   - Do not use mipsel or X86 ranking files for feature selection in this experiment
 
-### Step 3: Train unimodal baseline models
+Important clarification:
+- combined_score in your EDA is computed per architecture and per modality independently.
+- It does not leak information from other modalities by itself.
+- Leakage happens only if you use test-architecture ranking files during selection.
 
-For each split combination and each modality:
-- Train model on train architectures only
-- Evaluate on test architectures only
+Practical threshold guidance:
+1. pcap: usually keep all 40 (already small and fully shared)
+2. sar and strace: start with train-only threshold >0.4, then compare with >0.5 and top-K variants
+3. Choose the final threshold based on validation Macro F1 stability across experiments
 
-Good baseline models:
-- CatBoost (handles missing values well)
-- LightGBM/XGBoost
-- Logistic Regression (strong baseline for high-dimensional sparse-like features)
+### 5) Modeling Strategy
 
-### Step 4: Late fusion (recommended main model)
+What:
+- Train unimodal models first, then late fusion.
 
-For each split combination:
-- Get predicted class probabilities from each unimodal model
-- Concatenate probabilities
-- Train a small meta-classifier on train OOF predictions
-- Evaluate on held-out architecture test set
+Why:
+- More robust to missingness and modality imbalance.
+- Better than naive early concatenation in this setting.
 
-This usually outperforms simple early concatenation.
+How:
+1. Train three unimodal base models per experiment:
+   - pcap model
+   - sar model
+   - strace model
+2. Use train split for fitting and val split for hyperparameter tuning and early stopping.
+3. Generate out-of-fold or validation probabilities on train-side data for fusion training.
+4. Train fusion meta-model on train-side predictions only.
+5. Evaluate once on held-out test architectures.
 
-### Step 5: Optional early fusion experiment
+Recommended model order:
+1. Logistic Regression baseline
+2. CatBoost or LightGBM unimodal models
+3. Late fusion meta-classifier
+4. Optional early-fusion benchmark after sample-level aggregation
 
-After sample-level aggregation, join modality features by `Hash` and train one model.
+### 6) Train/Val/Test Protocol Per Experiment
 
-If modality missingness is high, include missing-indicator columns.
+For each of the six train-test architecture combinations:
 
-Use this as an additional benchmark, not the only method.
+1. Train set: 80% of Hash from the two training architectures
+2. Validation set: 20% of Hash from the same two training architectures
+3. Test set: 100% of Hash from the two held-out architectures
 
-## Metrics to Report
+Never do:
+- Random row split before grouping by Hash
+- Any validation sampling from held-out test architectures
+- Any feature selection, scaling, imputation, or tuning using test architectures
 
-For multiclass (`MalwareFamily`):
+### 7) Metrics and Comparison
+
+Multiclass MalwareFamily:
 - Macro F1 (primary)
 - Weighted F1
 - Balanced Accuracy
-- Per-family Recall
-- Confusion Matrix
+- Per-family recall
+- Confusion matrix
 
-For binary (`is_benign`):
+Binary benign vs malware:
 - F1
-- Recall (malware class)
+- Recall for malware class
 - ROC-AUC
 - PR-AUC
 
-Cross-arch robustness:
-- Report mean and std over all 6 architecture splits.
+Cross-architecture robustness:
+- Report mean and standard deviation across all six experiments
+- Include per-experiment table for transparency
 
-## Suggested Project Layout
+## Memory-Safe Execution Notes
 
-```
-cross_arch_ml/
-  README.md
-  configs/
-    experiment.yaml
-  data/
-    sample_level/
-    splits/
-  models/
-    unimodal/
-    fusion/
-  reports/
-    metrics/
-    confusion_matrices/
-  src/
-    01_build_sample_level_features.py
-    02_create_cross_arch_splits.py
-    03_train_unimodal.py
-    04_train_fusion.py
-    05_evaluate_and_report.py
-```
+- Avoid loading all modalities and architectures into RAM together.
+- Prefer DuckDB/Polars lazy filtering by Hash lists from split manifest.
+- Process per modality and per architecture in chunks when needed.
+- Persist intermediate sample-level tables to Parquet.
 
-## Implementation Order (practical)
+## Recommended Experiment Order
 
-1. Build sample-level feature tables (all 3 modalities).
-2. Build fixed split manifest for 6 train/test architecture pairs.
-3. Train unimodal baselines first.
-4. Add late-fusion meta-model.
-5. Add early-fusion benchmark.
-6. Compare and choose final model by macro F1 + cross-arch consistency.
+1. Build sample-level Parquet tables for pcap, sar, strace.
+2. Build fixed split manifest for six architecture experiments.
+3. Apply intersection filter and train-only quality filter per experiment.
+4. Train unimodal baselines.
+5. Train late fusion model.
+6. Run optional early fusion benchmark.
+7. Report metrics with mean and standard deviation across experiments.
 
-## Answer to "Train on pcap + sar + strace together or not?"
+## Leakage-Safe Rules (Non-Negotiable)
 
-Best approach:
-1. Train separate models per modality on the two training architectures.
-2. Fuse predictions (late fusion) for final decision.
-3. Keep early fusion as an additional ablation/benchmark.
-
-Do not directly merge raw row-level pcap/sar/strace data before aggregation.
-
-## Minimal Reproducibility Checklist
-
-- Fixed random seeds in every stage.
-- Save train/test split manifest once and reuse.
-- Save feature column lists used for each model.
-- Save model configs and package versions.
-- Save full metrics per architecture split.
-- Save run logs with timestamps.
+1. Split by architecture first.
+2. Use Hash as key only, never as feature.
+3. Keep each Hash in one split per experiment only.
+4. Fit preprocessing and feature selection on train split only.
+5. Tune hyperparameters using train/val only.
+6. Keep test architectures untouched until final evaluation.
+7. Save and reuse manifest, feature lists, configs, seeds, and package versions.

@@ -1,0 +1,15 @@
+{
+  "experiment_id": "exp06",
+  "train_arch_pair": "mipsel,X86",
+  "test_arch_pair": "arm,mips",
+  "rows_train": 7973,
+  "rows_val": 1993,
+  "rows_test": 10308,
+  "rows_total": 20274,
+  "unique_hash_total": 20274,
+  "hash_overlap_removed": 0,
+  "split_methods": {
+    "mipsel": "stratified",
+    "X86": "stratified"
+  }
+}

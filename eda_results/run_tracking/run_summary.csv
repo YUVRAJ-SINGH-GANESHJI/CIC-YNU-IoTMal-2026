@@ -1,2 +1,0 @@
-run_started_at,run_finished_at,run_elapsed_seconds,run_elapsed_hhmmss,datasets_planned,datasets_processed,datasets_remaining,datasets_success,datasets_failed,percent_complete,avg_seconds_per_dataset,avg_hhmmss_per_dataset
-2026-04-10T03:16:50+05:30,2026-04-10T03:29:39+05:30,769.284,00:12:49,12,12,0,12,0,100.0,64.107,00:01:04

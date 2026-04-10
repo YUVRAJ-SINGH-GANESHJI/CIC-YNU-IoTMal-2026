@@ -1,0 +1,10 @@
+{
+  "macro_f1": 0.43369923172373587,
+  "weighted_f1": 0.9726810633988532,
+  "balanced_accuracy": 0.40250715727488007,
+  "accuracy": 0.9749257278669043,
+  "binary_f1_malware": 0.982704166040006,
+  "binary_recall_malware": 0.9799040191961608,
+  "binary_roc_auc_malware": 0.998409568233962,
+  "binary_pr_auc_malware": 0.997798024944407
+}

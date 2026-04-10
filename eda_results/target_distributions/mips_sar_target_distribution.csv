@@ -1,7 +1,0 @@
-target_value,count,pct,architecture,modality
-Benign,256545,0.5958679797463651,mips,sar
-Mirai,134186,0.31166906675337946,mips,sar
-Unknown,34210,0.07945835462442515,mips,sar
-DarkNexus,3590,0.008338365773215032,mips,sar
-Gafgyt,1833,0.004257444139917313,mips,sar
-Generic,176,0.00040878896269800713,mips,sar
