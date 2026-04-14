@@ -1,9 +1,0 @@
-{
-  "status": "failed",
-  "total_seconds": 52.9101,
-  "successful_unimodal_runs": 0,
-  "failed_steps": 1,
-  "fusion_success": false,
-  "result_dir": "C:\\Users\\yuvra\\Downloads\\CIC 2026\\cross_arch_ml\\results\\stage2_fix_exp01_debug_pcap_only",
-  "best_unimodal": null
-}

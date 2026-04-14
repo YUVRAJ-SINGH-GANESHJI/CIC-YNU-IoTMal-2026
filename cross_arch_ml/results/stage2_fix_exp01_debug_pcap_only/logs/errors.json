@@ -1,9 +1,0 @@
-[
-  {
-    "stage": "model_training",
-    "modality": "pcap",
-    "model": "lightgbm",
-    "error": "Validation has unseen labels not present in training: ['Gafgyt']",
-    "traceback": "Traceback (most recent call last):\n  File \"C:\\Users\\yuvra\\Downloads\\CIC 2026\\cross_arch_ml\\src\\04_stage2_fix_exp01_train_only_ngrams_fusion.py\", line 1539, in main\n    ) = run_lightgbm_multiclass(\n  File \"C:\\Users\\yuvra\\Downloads\\CIC 2026\\cross_arch_ml\\src\\04_stage2_fix_exp01_train_only_ngrams_fusion.py\", line 828, in run_lightgbm_multiclass\n    raise ValueError(\nValueError: Validation has unseen labels not present in training: ['Gafgyt']\n"
-  }
-]
