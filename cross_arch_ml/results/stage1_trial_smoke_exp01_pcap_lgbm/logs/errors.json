@@ -1,8 +1,0 @@
-[
-  {
-    "stage": "modality_pipeline",
-    "modality": "pcap",
-    "error": "Out of Range Error: STDDEV_SAMP is out of range!",
-    "traceback": "Traceback (most recent call last):\n  File \"C:\\Users\\yuvra\\Downloads\\CIC 2026\\cross_arch_ml\\src\\03_stage1_trial_exp01_train_arm_mips_test_mipsel_x86.py\", line 718, in run_stage1_trial\n    modality_df, modality_stats = build_modality_dataset(\n  File \"C:\\Users\\yuvra\\Downloads\\CIC 2026\\cross_arch_ml\\src\\03_stage1_trial_exp01_train_arm_mips_test_mipsel_x86.py\", line 329, in build_modality_dataset\n    agg_df, missing_features = aggregate_arch_modality_sample_level(\n  File \"C:\\Users\\yuvra\\Downloads\\CIC 2026\\cross_arch_ml\\src\\03_stage1_trial_exp01_train_arm_mips_test_mipsel_x86.py\", line 299, in aggregate_arch_modality_sample_level\n    out_df = con.execute(query).df()\nduckdb.duckdb.OutOfRangeException: Out of Range Error: STDDEV_SAMP is out of range!\n"
-  }
-]

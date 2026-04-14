@@ -1,8 +1,0 @@
-{
-  "status": "failed",
-  "total_seconds": 5.3734,
-  "successful_model_runs": 0,
-  "failed_steps": 1,
-  "result_dir": "C:\\Users\\yuvra\\Downloads\\CIC 2026\\cross_arch_ml\\results\\stage1_trial_smoke_exp01_pcap_lgbm",
-  "best_result": null
-}
