@@ -33,8 +33,8 @@ except Exception:  # pragma: no cover
 
 DEFAULT_MODALITIES: Tuple[str, ...] = ("pcap", "sar", "strace")
 DEFAULT_MODELS: Tuple[str, ...] = ("catboost", "lightgbm")
-DEFAULT_MANIFEST_DIR_NAME = "exp01_train-arm-mips__test-mipsel-X86"
-DEFAULT_RUN_NAME = "stage2_2multiclass_exp01"
+DEFAULT_MANIFEST_DIR_NAME = "exp06_train-mipsel-X86__test-arm-mips"
+DEFAULT_RUN_NAME = "stage2_2multiclass_exp06_new"
 
 HASH_CANDIDATES: Tuple[str, ...] = ("Hash", "hash", "sha256", "SHA256", "file_hash", "FileHash")
 TARGET_CANDIDATES: Tuple[str, ...] = ("MalwareFamily", "malwarefamily")
@@ -59,6 +59,14 @@ NUMERIC_DUCKDB_TYPES = {
 
 RANDOM_SEED = 42
 MI_MAX_ROWS_HARD_CAP = 200_000
+CLASS_WEIGHT_CAP = 25.0
+DEFAULT_FEATURE_THRESHOLDS: Tuple[float, ...] = (0.20, 0.30, 0.40, 0.50)
+TARGETED_CONFUSION_PAIRS: Tuple[Tuple[str, str], ...] = (
+    ("Mirai", "Tsunami"),
+    ("Mirai", "Gafgyt"),
+    ("Mirai", "Generic"),
+)
+UNKNOWN_LABELS: Tuple[str, ...] = ("Unknown",)
 
 
 @dataclass
@@ -428,6 +436,47 @@ def normalize_series(series: pd.Series) -> pd.Series:
     return (filled - filled.min()) / span
 
 
+def label_support_bucket(train_count: int) -> str:
+    if train_count < 3:
+        return "unsupported"
+    if train_count < 10:
+        return "few_shot"
+    return "supported"
+
+
+def build_label_support_metadata(manifest_df: pd.DataFrame) -> Tuple[Dict[str, int], Dict[str, str]]:
+    train_counts = (
+        manifest_df[manifest_df["split"] == "train"]["target_label"]
+        .astype(str)
+        .value_counts()
+        .to_dict()
+    )
+    labels = sorted(manifest_df["target_label"].astype(str).unique().tolist())
+    bucket_map = {label: label_support_bucket(int(train_counts.get(label, 0))) for label in labels}
+    return {str(k): int(v) for k, v in train_counts.items()}, bucket_map
+
+
+def compute_subset_macro_metrics(
+    y_true: np.ndarray,
+    y_pred: np.ndarray,
+    labels: Sequence[str],
+) -> Dict[str, float]:
+    selected_labels = [str(label) for label in labels if str(label) in set(y_true.tolist())]
+    if not selected_labels:
+        return {"macro_f1": 0.0, "balanced_accuracy": 0.0, "label_count": 0}
+    precision_vals, recall_vals, f1_vals, _support = precision_recall_fscore_support(
+        y_true,
+        y_pred,
+        labels=selected_labels,
+        zero_division=0,
+    )
+    return {
+        "macro_f1": float(np.mean(f1_vals)) if len(f1_vals) else 0.0,
+        "balanced_accuracy": float(np.mean(recall_vals)) if len(recall_vals) else 0.0,
+        "label_count": int(len(selected_labels)),
+    }
+
+
 def compute_feature_ranking_train_only(
     train_df: pd.DataFrame,
     target_col: str,
@@ -437,10 +486,9 @@ def compute_feature_ranking_train_only(
     X = train_df[list(feature_cols)].copy()
     X_numeric = X.select_dtypes(include=np.number).copy()
     if X_numeric.empty:
-        return pd.DataFrame(columns=["feature", "mi_score", "abs_corr_with_target", "variance_train", "missing_pct_train", "combined_score"])
+        return pd.DataFrame(columns=["feature", "mi_score_macro_ovr", "abs_corr_macro_ovr", "variance_train", "missing_pct_train", "combined_score"])
 
     y = train_df[target_col].astype("string").fillna("__MISSING__")
-    y_encoded = LabelEncoder().fit_transform(y.astype(str))
     X_numeric.replace([np.inf, -np.inf], np.nan, inplace=True)
     missing_pct = X_numeric.isna().mean()
     variance = X_numeric.var(numeric_only=True)
@@ -449,35 +497,52 @@ def compute_feature_ranking_train_only(
     non_constant = X_filled.nunique(dropna=False) > 1
     X_filled = X_filled.loc[:, non_constant]
     if X_filled.empty:
-        return pd.DataFrame(columns=["feature", "mi_score", "abs_corr_with_target", "variance_train", "missing_pct_train", "combined_score"])
+        return pd.DataFrame(columns=["feature", "mi_score_macro_ovr", "abs_corr_macro_ovr", "variance_train", "missing_pct_train", "combined_score"])
 
     mi_budget = min(len(X_filled), MI_MAX_ROWS_HARD_CAP)
     if len(X_filled) > mi_budget:
         rng = np.random.default_rng(random_seed)
         idx = rng.choice(len(X_filled), size=mi_budget, replace=False)
         X_mi = X_filled.iloc[idx]
-        y_mi = y_encoded[idx]
     else:
         X_mi = X_filled
-        y_mi = y_encoded
+    classes = sorted(y.astype(str).unique().tolist())
+    mi_accum = np.zeros(X_filled.shape[1], dtype=float)
+    corr_accum = np.zeros(X_filled.shape[1], dtype=float)
+    valid_class_count = 0
 
-    try:
-        mi_values = mutual_info_classif(X_mi, y_mi, random_state=random_seed)
-    except Exception:
-        mi_values = np.zeros(X_filled.shape[1], dtype=float)
+    for class_idx, class_label in enumerate(classes):
+        binary_full = (y.astype(str) == class_label).astype(int)
+        if binary_full.nunique(dropna=False) < 2:
+            continue
+        binary_mi = binary_full.iloc[X_mi.index]
+        try:
+            mi_values = mutual_info_classif(X_mi, binary_mi.to_numpy(), random_state=random_seed + class_idx)
+        except Exception:
+            mi_values = np.zeros(X_filled.shape[1], dtype=float)
+        corr_vals = X_filled.apply(lambda col: col.corr(binary_full)).abs().fillna(0.0).to_numpy()
+        mi_accum += mi_values
+        corr_accum += corr_vals
+        valid_class_count += 1
 
-    y_series = pd.Series(y_encoded, index=X_filled.index)
-    corr_abs = X_filled.apply(lambda col: col.corr(y_series)).abs().fillna(0.0)
+    if valid_class_count > 0:
+        mi_accum = mi_accum / valid_class_count
+        corr_accum = corr_accum / valid_class_count
+
     ranking_df = pd.DataFrame(
         {
             "feature": X_filled.columns,
-            "mi_score": mi_values,
-            "abs_corr_with_target": corr_abs.reindex(X_filled.columns).values,
+            "mi_score_macro_ovr": mi_accum,
+            "abs_corr_macro_ovr": corr_accum,
             "variance_train": variance.reindex(X_filled.columns).values,
             "missing_pct_train": missing_pct.reindex(X_filled.columns).values,
         }
     )
-    ranking_df["combined_score"] = 0.65 * normalize_series(ranking_df["mi_score"]) + 0.25 * normalize_series(ranking_df["abs_corr_with_target"]) + 0.10 * (1 - ranking_df["missing_pct_train"].fillna(1.0))
+    ranking_df["combined_score"] = (
+        0.65 * normalize_series(ranking_df["mi_score_macro_ovr"])
+        + 0.25 * normalize_series(ranking_df["abs_corr_macro_ovr"])
+        + 0.10 * (1 - ranking_df["missing_pct_train"].fillna(1.0))
+    )
     return ranking_df.sort_values("combined_score", ascending=False).reset_index(drop=True)
 
 
@@ -588,11 +653,19 @@ def sanitize_feature_names(columns: Sequence[str]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def compute_class_weight_map(y: pd.Series) -> Dict[str, float]:
+def compute_class_weight_map(y: pd.Series, cap: float = CLASS_WEIGHT_CAP) -> Dict[str, float]:
     counts = y.astype(str).value_counts()
     n_samples = float(len(y))
     n_classes = float(len(counts))
-    return {cls: n_samples / (n_classes * float(cnt)) for cls, cnt in counts.items()}
+    raw_map = {cls: min(n_samples / (n_classes * float(cnt)), float(cap)) for cls, cnt in counts.items()}
+    avg_weight = sum(raw_map[str(label)] * int(count) for label, count in counts.items()) / n_samples if n_samples > 0 else 1.0
+    if avg_weight <= 0:
+        avg_weight = 1.0
+    return {cls: float(weight / avg_weight) for cls, weight in raw_map.items()}
+
+
+def compute_sample_weights(y: pd.Series, class_weight_map: Dict[str, float]) -> np.ndarray:
+    return y.astype(str).map(class_weight_map).fillna(1.0).astype(float).to_numpy()
 
 
 def prepare_eval_subset_multiclass(
@@ -683,6 +756,7 @@ def fit_catboost_multiclass(
         "backend": backend,
         "gpu_exception": gpu_exc_text,
         "best_iteration": int(best_iteration),
+        "class_weights": class_weights,
         **eval_info,
     }
     return model, [str(label) for label in model.classes_], details
@@ -707,6 +781,8 @@ def fit_lightgbm_multiclass(
 
     encoder = LabelEncoder()
     train_y_enc = encoder.fit_transform(train_y.astype(str))
+    class_weight_map = compute_class_weight_map(train_y)
+    sample_weights = compute_sample_weights(train_y, class_weight_map)
     filtered_eval_x, filtered_eval_y, eval_info = prepare_eval_subset_multiclass(
         eval_x_lgb, eval_y, encoder.classes_.astype(str)
     )
@@ -721,7 +797,6 @@ def fit_lightgbm_multiclass(
         "reg_lambda": 1.0,
         "random_state": random_seed,
         "n_jobs": -1,
-        "class_weight": "balanced",
     }
 
     backend = "CPU"
@@ -739,14 +814,14 @@ def fit_lightgbm_multiclass(
 
     try:
         model = lgb.LGBMClassifier(**common_params, device_type="gpu" if use_gpu else "cpu")
-        model.fit(train_x_lgb, train_y_enc, **fit_kwargs)
+        model.fit(train_x_lgb, train_y_enc, sample_weight=sample_weights, **fit_kwargs)
         if use_gpu:
             backend = "GPU"
     except Exception as gpu_exc:
         if not use_gpu:
             raise
         model = lgb.LGBMClassifier(**common_params, device_type="cpu")
-        model.fit(train_x_lgb, train_y_enc, **fit_kwargs)
+        model.fit(train_x_lgb, train_y_enc, sample_weight=sample_weights, **fit_kwargs)
         backend = "CPU_FALLBACK"
         gpu_exc_text = str(gpu_exc)
 
@@ -757,6 +832,7 @@ def fit_lightgbm_multiclass(
         "backend": backend,
         "gpu_exception": gpu_exc_text,
         "best_iteration": int(best_iteration),
+        "class_weights": class_weight_map,
         **eval_info,
     }
     return model, [str(label) for label in encoder.classes_], details, name_map_df
@@ -785,16 +861,44 @@ def predict_multiclass_outputs(
 def compute_multiclass_metrics_bundle(
     y_true_labels: Sequence[str],
     y_pred_labels: Sequence[str],
+    train_label_counts: Optional[Dict[str, int]] = None,
+    label_bucket_map: Optional[Dict[str, str]] = None,
+    unknown_labels: Sequence[str] = UNKNOWN_LABELS,
 ) -> Tuple[Dict[str, Any], pd.DataFrame, pd.DataFrame]:
     y_true = np.asarray([normalize_label(x) for x in y_true_labels], dtype=object)
     y_pred = np.asarray([normalize_label(x) for x in y_pred_labels], dtype=object)
     labels_union = sorted(set(y_true.tolist()) | set(y_pred.tolist()))
+    train_label_counts = train_label_counts or {}
+    label_bucket_map = label_bucket_map or {}
+    supported_labels = sorted(
+        [
+            label
+            for label in labels_union
+            if label_bucket_map.get(str(label), label_support_bucket(int(train_label_counts.get(str(label), 0)))) == "supported"
+        ]
+    )
+    non_unknown_labels = sorted([label for label in labels_union if str(label).lower() not in {x.lower() for x in unknown_labels}])
+    supported_non_unknown_labels = sorted([label for label in supported_labels if str(label).lower() not in {x.lower() for x in unknown_labels}])
 
+    all_metrics = compute_subset_macro_metrics(y_true, y_pred, labels_union)
+    supported_metrics = compute_subset_macro_metrics(y_true, y_pred, supported_labels)
+    non_unknown_metrics = compute_subset_macro_metrics(y_true, y_pred, non_unknown_labels)
+    supported_non_unknown_metrics = compute_subset_macro_metrics(y_true, y_pred, supported_non_unknown_labels)
     metrics = {
-        "macro_f1": float(f1_score(y_true, y_pred, average="macro", zero_division=0)),
+        "macro_f1": float(all_metrics["macro_f1"]),
+        "balanced_accuracy": float(all_metrics["balanced_accuracy"]),
         "weighted_f1": float(f1_score(y_true, y_pred, average="weighted", zero_division=0)),
-        "balanced_accuracy": float(balanced_accuracy_score(y_true, y_pred)),
         "accuracy": float(accuracy_score(y_true, y_pred)),
+        "macro_f1_all_labels": float(all_metrics["macro_f1"]),
+        "balanced_accuracy_all_labels": float(all_metrics["balanced_accuracy"]),
+        "macro_f1_supported_labels": float(supported_metrics["macro_f1"]),
+        "balanced_accuracy_supported_labels": float(supported_metrics["balanced_accuracy"]),
+        "macro_f1_all_labels_excluding_unknown": float(non_unknown_metrics["macro_f1"]),
+        "balanced_accuracy_all_labels_excluding_unknown": float(non_unknown_metrics["balanced_accuracy"]),
+        "macro_f1_supported_labels_excluding_unknown": float(supported_non_unknown_metrics["macro_f1"]),
+        "balanced_accuracy_supported_labels_excluding_unknown": float(supported_non_unknown_metrics["balanced_accuracy"]),
+        "supported_label_count_scored": int(supported_metrics["label_count"]),
+        "supported_non_unknown_label_count_scored": int(supported_non_unknown_metrics["label_count"]),
     }
     precision_vals, recall_vals, f1_vals, support = precision_recall_fscore_support(
         y_true, y_pred, labels=labels_union, zero_division=0
@@ -808,8 +912,22 @@ def compute_multiclass_metrics_bundle(
             "support": support,
         }
     )
+    per_class_df["train_count"] = per_class_df["class_label"].map(lambda label: int(train_label_counts.get(str(label), 0)))
+    per_class_df["train_support_bucket"] = per_class_df["class_label"].map(
+        lambda label: label_bucket_map.get(str(label), label_support_bucket(int(train_label_counts.get(str(label), 0))))
+    )
     conf_df = pd.DataFrame(confusion_matrix(y_true, y_pred, labels=labels_union), index=labels_union, columns=labels_union)
     return metrics, per_class_df, conf_df
+
+
+def build_targeted_confusion_report(conf_df: pd.DataFrame) -> pd.DataFrame:
+    rows: List[Dict[str, Any]] = []
+    for true_label, pred_label in TARGETED_CONFUSION_PAIRS:
+        count = 0
+        if true_label in conf_df.index and pred_label in conf_df.columns:
+            count = int(conf_df.loc[true_label, pred_label])
+        rows.append({"true_label": true_label, "pred_label": pred_label, "count": count})
+    return pd.DataFrame(rows)
 
 
 def save_multiclass_predictions(
@@ -1321,6 +1439,8 @@ def main() -> None:
 
     manifest_df["source_label"] = manifest_df["malwarefamily"].astype("string").str.strip()
     manifest_df["target_label"] = manifest_df["source_label"].astype("string")
+    train_label_counts, label_bucket_map = build_label_support_metadata(manifest_df)
+    threshold_grid = tuple(sorted({float(x) for x in DEFAULT_FEATURE_THRESHOLDS + (float(args.feature_threshold),)}))
     add_timing(timings, "load_manifest", t_manifest, details=f"rows={len(manifest_df)}")
 
     run_config = {
@@ -1332,6 +1452,7 @@ def main() -> None:
         "train_arches": list(train_arches),
         "test_arches": list(test_arches),
         "feature_threshold": float(args.feature_threshold),
+        "feature_thresholds": [float(x) for x in threshold_grid],
         "modalities": list(args.modalities),
         "models": list(args.models),
         "ngram_min_df": int(args.ngram_min_df),
@@ -1356,6 +1477,7 @@ def main() -> None:
         "test_arches": list(test_arches),
         "split_for_ranking": "train",
         "feature_threshold": float(args.feature_threshold),
+        "feature_thresholds": [float(x) for x in threshold_grid],
         "modalities": {},
     }
 
@@ -1364,8 +1486,9 @@ def main() -> None:
     append_coverage_rows(hash_coverage_rows, label_coverage_rows, "__manifest__", "task_manifest", manifest_df, "target_label")
 
     unimodal_summary_rows: List[Dict[str, Any]] = []
-    selected_prob_frames: Dict[str, Dict[str, Any]] = {}
-    modality_contexts: Dict[str, Dict[str, Any]] = {}
+    best_payloads_by_modality: Dict[str, Dict[str, Any]] = {}
+    best_contexts_by_modality: Dict[str, Dict[str, Any]] = {}
+    best_metric_tuples: Dict[str, Tuple[float, float, float, float]] = {}
     architectures = ordered_unique(manifest_df["arch"].astype(str).tolist())
 
     modalities = tuple(m.lower() for m in args.modalities)
@@ -1373,9 +1496,18 @@ def main() -> None:
 
     for modality in tqdm(modalities, desc="multiclass-modalities", leave=False):
         modality_start = time.perf_counter()
+        modality_scope: Dict[str, Any] = {
+            "modality": modality,
+            "train_arches": list(train_arches),
+            "test_arches": list(test_arches),
+            "train_split_used": "train",
+            "test_split_used_for_coverage_only": "test",
+            "feature_thresholds_evaluated": [float(x) for x in threshold_grid],
+        }
         try:
             t_candidates = time.perf_counter()
             candidate_features = collect_modality_candidate_features(base_path, architectures, modality)
+            modality_scope["candidate_feature_count"] = int(len(candidate_features))
             add_timing(timings, f"candidate_features_{modality}", t_candidates, details=f"count={len(candidate_features)}")
 
             t_agg = time.perf_counter()
@@ -1390,6 +1522,8 @@ def main() -> None:
                 duckdb_memory_limit=str(args.duckdb_memory_limit),
                 duckdb_temp_dir=args.duckdb_temp_dir,
             )
+            modality_scope["sample_level_rows_joined"] = int(len(sample_df))
+            modality_scope["sample_level_stats"] = sample_stats
             add_timing(timings, f"aggregate_sample_level_{modality}", t_agg, details=f"rows={len(sample_df)}")
 
             merged = manifest_df.merge(sample_df, on=["hash", "arch"], how="inner", suffixes=("_manifest", ""))
@@ -1402,23 +1536,29 @@ def main() -> None:
             append_coverage_rows(hash_coverage_rows, label_coverage_rows, modality, "sample_level_join", merged, "target_label")
 
             t_rank = time.perf_counter()
-            selected_features, scope = build_train_only_feature_selection(
-                modality_df=merged,
-                modality=modality,
-                threshold=float(args.feature_threshold),
-                output_dir=dirs["feature_selection"],
-                random_seed=int(args.random_seed),
+            ranking_df = compute_feature_ranking_train_only(
+                train_df=merged[merged["split"] == "train"].copy(),
                 target_col="target_label",
-                train_arches=train_arches,
-                test_arches=test_arches,
+                feature_cols=get_aggregated_feature_columns(merged),
+                random_seed=int(args.random_seed),
             )
-            add_timing(timings, f"train_only_feature_selection_{modality}", t_rank, details=f"selected={len(selected_features)}")
+            if ranking_df.empty:
+                raise ValueError(f"Feature ranking is empty for modality={modality}")
+            train_scope = merged[merged["split"] == "train"].copy()
+            test_scope = merged[merged["split"] == "test"].copy()
+            ranking_df["train_non_null_pct"] = ranking_df["feature"].map(
+                lambda col: float(train_scope[col].notna().mean()) if col in train_scope.columns else 0.0
+            )
+            ranking_df["test_non_null_pct"] = ranking_df["feature"].map(
+                lambda col: float(test_scope[col].notna().mean()) if col in test_scope.columns else 0.0
+            )
+            ranking_df.to_csv(dirs["feature_selection"] / f"{modality}_train_only_feature_ranking.csv", index=False)
+            modality_scope["train_rows_used_for_ranking"] = int(len(train_scope))
+            modality_scope["test_rows_used_for_coverage"] = int(len(test_scope))
+            add_timing(timings, f"train_only_feature_selection_{modality}", t_rank, details=f"ranked={len(ranking_df)}")
 
-            scope["sample_level_rows_joined"] = int(len(merged))
-            scope["sample_level_stats"] = sample_stats
-            selection_scope["modalities"][modality] = scope
-
-            selected_matrix = merged[["hash", "arch", "split", "source_label", "target_label"] + selected_features].copy()
+            ngram_matrix = pd.DataFrame()
+            ngram_report: Dict[str, Any] = {}
             if modality == "strace":
                 t_ng = time.perf_counter()
                 ngram_matrix, ngram_report = build_strace_ngram_features(
@@ -1428,126 +1568,238 @@ def main() -> None:
                     max_features=int(args.ngram_max_features),
                     output_dir=dirs["strace_ngrams"],
                 )
+                modality_scope["strace_ngram_report"] = ngram_report
                 add_timing(timings, "build_strace_ngrams", t_ng, details=f"vocab={ngram_report.get('vocabulary_size', 0)}")
-                if not ngram_matrix.empty:
+
+            for threshold in threshold_grid:
+                threshold_label = str(threshold).replace(".", "_")
+                selected_df = ranking_df[ranking_df["combined_score"] > float(threshold)].copy()
+                if selected_df.empty:
+                    continue
+                selected_df.to_csv(
+                    dirs["feature_selection"] / f"{modality}_selected_features_train_only_threshold_gt_{threshold_label}.csv",
+                    index=False,
+                )
+                selected_features = selected_df["feature"].astype(str).tolist()
+                selected_matrix = merged[["hash", "arch", "split", "source_label", "target_label"] + selected_features].copy()
+                if modality == "strace" and not ngram_matrix.empty:
                     selected_matrix = selected_matrix.merge(ngram_matrix, on=["hash", "arch", "split"], how="left")
                     ngram_cols = [col for col in selected_matrix.columns if col.startswith("ngram__")]
                     if ngram_cols:
                         selected_matrix[ngram_cols] = selected_matrix[ngram_cols].fillna(0.0)
 
-            selected_matrix.to_parquet(dirs["sample_level"] / f"{modality}_selected_matrix.parquet", index=False)
-            append_coverage_rows(hash_coverage_rows, label_coverage_rows, modality, "selected_matrix", selected_matrix, "target_label")
-
-            feature_cols = [
-                col
-                for col in selected_matrix.columns
-                if col not in {"hash", "arch", "split", "source_label", "target_label"}
-            ]
-            train_df, val_df, test_df = split_matrix_frames(selected_matrix)
-            modality_contexts[modality] = {"feature_cols": feature_cols, "train_df": train_df, "val_df": val_df, "test_df": test_df}
-
-            train_x, val_x = fill_feature_frames(train_df, val_df, feature_cols)
-            _, test_x = fill_feature_frames(train_df, test_df, feature_cols)
-            train_y = train_df["target_label"].astype(str)
-            val_y = val_df["target_label"].astype(str)
-            test_y = test_df["target_label"].astype(str)
-
-            for model_name in tqdm(models, desc=f"multiclass-models-{modality}", leave=False):
-                if model_name not in ("catboost", "lightgbm"):
+                feature_cols = [
+                    col
+                    for col in selected_matrix.columns
+                    if col not in {"hash", "arch", "split", "source_label", "target_label"}
+                ]
+                if not feature_cols:
                     continue
-                t_model = time.perf_counter()
-                try:
-                    name_map_df = pd.DataFrame(columns=["original_name", "sanitized_name"])
-                    if model_name == "catboost":
-                        model, class_labels, details = fit_catboost_multiclass(
-                            train_x, train_y, val_x, val_y, bool(args.use_gpu), int(args.random_seed), 2500
+
+                train_df, val_df, test_df = split_matrix_frames(selected_matrix)
+                train_x, val_x = fill_feature_frames(train_df, val_df, feature_cols)
+                _, test_x = fill_feature_frames(train_df, test_df, feature_cols)
+                train_y = train_df["target_label"].astype(str)
+                val_y = val_df["target_label"].astype(str)
+                test_y = test_df["target_label"].astype(str)
+
+                for model_name in tqdm(models, desc=f"multiclass-models-{modality}", leave=False):
+                    if model_name not in ("catboost", "lightgbm"):
+                        continue
+                    t_model = time.perf_counter()
+                    try:
+                        name_map_df = pd.DataFrame(columns=["original_name", "sanitized_name"])
+                        if model_name == "catboost":
+                            model, class_labels, details = fit_catboost_multiclass(
+                                train_x, train_y, val_x, val_y, bool(args.use_gpu), int(args.random_seed), 2500
+                            )
+                        else:
+                            model, class_labels, details, name_map_df = fit_lightgbm_multiclass(
+                                train_x, train_y, val_x, val_y, bool(args.use_gpu), int(args.random_seed), 2500
+                            )
+
+                        val_pred_labels, val_pred_proba = predict_multiclass_outputs(
+                            model, model_name, val_x, class_labels, name_map_df if model_name == "lightgbm" else None
                         )
-                    else:
-                        model, class_labels, details, name_map_df = fit_lightgbm_multiclass(
-                            train_x, train_y, val_x, val_y, bool(args.use_gpu), int(args.random_seed), 2500
+                        test_pred_labels, test_pred_proba = predict_multiclass_outputs(
+                            model, model_name, test_x, class_labels, name_map_df if model_name == "lightgbm" else None
                         )
 
-                    val_pred_labels, val_pred_proba = predict_multiclass_outputs(
-                        model, model_name, val_x, class_labels, name_map_df if model_name == "lightgbm" else None
-                    )
-                    test_pred_labels, test_pred_proba = predict_multiclass_outputs(
-                        model, model_name, test_x, class_labels, name_map_df if model_name == "lightgbm" else None
-                    )
+                        val_metrics, val_class_df, val_conf_df = compute_multiclass_metrics_bundle(
+                            val_y,
+                            val_pred_labels,
+                            train_label_counts=train_label_counts,
+                            label_bucket_map=label_bucket_map,
+                        )
+                        test_metrics, test_class_df, test_conf_df = compute_multiclass_metrics_bundle(
+                            test_y,
+                            test_pred_labels,
+                            train_label_counts=train_label_counts,
+                            label_bucket_map=label_bucket_map,
+                        )
 
-                    val_metrics, val_class_df, val_conf_df = compute_multiclass_metrics_bundle(val_y, val_pred_labels)
-                    test_metrics, test_class_df, test_conf_df = compute_multiclass_metrics_bundle(test_y, test_pred_labels)
+                        model_dir = dirs["unimodal"] / modality / f"threshold_{threshold_label}" / model_name
+                        pred_dir = dirs["predictions"] / modality / f"threshold_{threshold_label}" / model_name
+                        metric_dir = dirs["metrics"] / modality / f"threshold_{threshold_label}" / model_name
+                        ensure_dirs([model_dir, pred_dir, metric_dir])
 
-                    model_dir = dirs["unimodal"] / modality / model_name
-                    pred_dir = dirs["predictions"] / modality / model_name
-                    metric_dir = dirs["metrics"] / modality / model_name
-                    ensure_dirs([model_dir, pred_dir, metric_dir])
+                        model_ext = "cbm" if model_name == "catboost" else "txt"
+                        save_model(model, model_name, model_dir / f"model.{model_ext}")
+                        if model_name == "lightgbm":
+                            name_map_df.to_csv(
+                                dirs["feature_maps"] / f"{modality}_threshold_{threshold_label}_lightgbm_feature_name_map.csv",
+                                index=False,
+                            )
 
-                    model_ext = "cbm" if model_name == "catboost" else "txt"
-                    save_model(model, model_name, model_dir / f"model.{model_ext}")
-                    if model_name == "lightgbm":
-                        name_map_df.to_csv(dirs["feature_maps"] / f"{modality}_lightgbm_feature_name_map.csv", index=False)
+                        (metric_dir / "val_multiclass_metrics.json").write_text(json.dumps(val_metrics, indent=2), encoding="utf-8")
+                        (metric_dir / "test_multiclass_metrics.json").write_text(json.dumps(test_metrics, indent=2), encoding="utf-8")
+                        val_class_df.to_csv(metric_dir / "val_multiclass_per_class_metrics.csv", index=False)
+                        test_class_df.to_csv(metric_dir / "test_multiclass_per_class_metrics.csv", index=False)
+                        val_conf_df.to_csv(metric_dir / "val_multiclass_confusion_matrix.csv")
+                        test_conf_df.to_csv(metric_dir / "test_multiclass_confusion_matrix.csv")
+                        build_targeted_confusion_report(val_conf_df).to_csv(metric_dir / "val_targeted_confusions.csv", index=False)
+                        build_targeted_confusion_report(test_conf_df).to_csv(metric_dir / "test_targeted_confusions.csv", index=False)
 
-                    (metric_dir / "val_multiclass_metrics.json").write_text(json.dumps(val_metrics, indent=2), encoding="utf-8")
-                    (metric_dir / "test_multiclass_metrics.json").write_text(json.dumps(test_metrics, indent=2), encoding="utf-8")
-                    val_class_df.to_csv(metric_dir / "val_multiclass_per_class_metrics.csv", index=False)
-                    test_class_df.to_csv(metric_dir / "test_multiclass_per_class_metrics.csv", index=False)
-                    val_conf_df.to_csv(metric_dir / "val_multiclass_confusion_matrix.csv")
-                    test_conf_df.to_csv(metric_dir / "test_multiclass_confusion_matrix.csv")
+                        val_pred_df = save_multiclass_predictions(
+                            pred_dir / "val_predictions.csv",
+                            val_df,
+                            val_pred_labels,
+                            val_pred_proba,
+                            class_labels,
+                        )
+                        test_pred_df = save_multiclass_predictions(
+                            pred_dir / "test_predictions.csv",
+                            test_df,
+                            test_pred_labels,
+                            test_pred_proba,
+                            class_labels,
+                        )
 
-                    val_pred_df = save_multiclass_predictions(pred_dir / "val_predictions.csv", val_df, val_pred_labels, val_pred_proba, class_labels)
-                    test_pred_df = save_multiclass_predictions(pred_dir / "test_predictions.csv", test_df, test_pred_labels, test_pred_proba, class_labels)
+                        summary_row = {
+                            "modality": modality,
+                            "model": model_name,
+                            "feature_threshold": float(threshold),
+                            "feature_count": int(len(feature_cols)),
+                            "rows_train": int(len(train_df)),
+                            "rows_val": int(len(val_df)),
+                            "rows_test": int(len(test_df)),
+                            "train_seconds": round(time.perf_counter() - t_model, 4),
+                            "backend": details.get("backend", "unknown"),
+                            "gpu_exception": details.get("gpu_exception", ""),
+                            "best_iteration": int(details.get("best_iteration", 0)),
+                            "val_macro_f1": float(val_metrics["macro_f1"]),
+                            "val_balanced_accuracy": float(val_metrics["balanced_accuracy"]),
+                            "val_weighted_f1": float(val_metrics["weighted_f1"]),
+                            "val_accuracy": float(val_metrics["accuracy"]),
+                            "val_macro_f1_all_labels": float(val_metrics["macro_f1_all_labels"]),
+                            "val_balanced_accuracy_all_labels": float(val_metrics["balanced_accuracy_all_labels"]),
+                            "val_macro_f1_supported_labels": float(val_metrics["macro_f1_supported_labels"]),
+                            "val_balanced_accuracy_supported_labels": float(val_metrics["balanced_accuracy_supported_labels"]),
+                            "val_macro_f1_all_labels_excluding_unknown": float(val_metrics["macro_f1_all_labels_excluding_unknown"]),
+                            "val_macro_f1_supported_labels_excluding_unknown": float(val_metrics["macro_f1_supported_labels_excluding_unknown"]),
+                            "test_macro_f1": float(test_metrics["macro_f1"]),
+                            "test_balanced_accuracy": float(test_metrics["balanced_accuracy"]),
+                            "test_weighted_f1": float(test_metrics["weighted_f1"]),
+                            "test_accuracy": float(test_metrics["accuracy"]),
+                            "test_macro_f1_all_labels": float(test_metrics["macro_f1_all_labels"]),
+                            "test_balanced_accuracy_all_labels": float(test_metrics["balanced_accuracy_all_labels"]),
+                            "test_macro_f1_supported_labels": float(test_metrics["macro_f1_supported_labels"]),
+                            "test_balanced_accuracy_supported_labels": float(test_metrics["balanced_accuracy_supported_labels"]),
+                            "test_macro_f1_all_labels_excluding_unknown": float(test_metrics["macro_f1_all_labels_excluding_unknown"]),
+                            "test_macro_f1_supported_labels_excluding_unknown": float(test_metrics["macro_f1_supported_labels_excluding_unknown"]),
+                        }
+                        unimodal_summary_rows.append(summary_row)
 
-                    summary_row = {
-                        "modality": modality,
-                        "model": model_name,
-                        "feature_count": int(len(feature_cols)),
-                        "rows_train": int(len(train_df)),
-                        "rows_val": int(len(val_df)),
-                        "rows_test": int(len(test_df)),
-                        "train_seconds": round(time.perf_counter() - t_model, 4),
-                        "backend": details.get("backend", "unknown"),
-                        "gpu_exception": details.get("gpu_exception", ""),
-                        "best_iteration": int(details.get("best_iteration", 0)),
-                        "val_macro_f1": float(val_metrics["macro_f1"]),
-                        "val_balanced_accuracy": float(val_metrics["balanced_accuracy"]),
-                        "val_weighted_f1": float(val_metrics["weighted_f1"]),
-                        "val_accuracy": float(val_metrics["accuracy"]),
-                        "test_macro_f1": float(test_metrics["macro_f1"]),
-                        "test_balanced_accuracy": float(test_metrics["balanced_accuracy"]),
-                        "test_weighted_f1": float(test_metrics["weighted_f1"]),
-                        "test_accuracy": float(test_metrics["accuracy"]),
-                    }
-                    unimodal_summary_rows.append(summary_row)
-                    selected_prob_frames[f"{modality}::{model_name}"] = {
-                        "modality": modality,
-                        "model": model_name,
-                        "selection_score": float(summary_row["val_macro_f1"]),
-                        "secondary_score": float(summary_row["val_balanced_accuracy"]),
-                        "val": val_pred_df,
-                        "test": test_pred_df,
-                        "best_iteration": int(details.get("best_iteration", 2500)),
-                        "model_dir": model_dir,
-                        "pred_dir": pred_dir,
-                    }
-                    add_timing(timings, f"train_eval_{modality}_{model_name}", t_model, details=f"backend={summary_row['backend']}")
-                except Exception as exc:
-                    errors.append({"stage": "model_training", "modality": modality, "model": model_name, "error": str(exc), "traceback": traceback.format_exc()})
-                    add_timing(timings, f"train_eval_{modality}_{model_name}", t_model, details="failed")
+                        metric_tuple = (
+                            float(summary_row["val_macro_f1_supported_labels"]),
+                            float(summary_row["val_balanced_accuracy_supported_labels"]),
+                            float(summary_row["val_macro_f1_all_labels"]),
+                            float(summary_row["val_balanced_accuracy_all_labels"]),
+                        )
+                        if metric_tuple > best_metric_tuples.get(modality, (-1.0, -1.0, -1.0, -1.0)):
+                            best_metric_tuples[modality] = metric_tuple
+                            best_payloads_by_modality[modality] = {
+                                "modality": modality,
+                                "model": model_name,
+                                "feature_threshold": float(threshold),
+                                "selection_score": float(summary_row["val_macro_f1_supported_labels"]),
+                                "secondary_score": float(summary_row["val_balanced_accuracy_supported_labels"]),
+                                "val": val_pred_df,
+                                "test": test_pred_df,
+                                "best_iteration": int(details.get("best_iteration", 2500)),
+                                "model_dir": model_dir,
+                                "pred_dir": pred_dir,
+                            }
+                            best_contexts_by_modality[modality] = {
+                                "feature_threshold": float(threshold),
+                                "selected_matrix": selected_matrix.copy(),
+                                "feature_cols": feature_cols,
+                                "train_df": train_df.copy(),
+                                "val_df": val_df.copy(),
+                                "test_df": test_df.copy(),
+                            }
+                            modality_scope["selected_feature_count"] = int(len(selected_features))
+                            modality_scope["chosen_feature_threshold"] = float(threshold)
+                            modality_scope["chosen_model"] = model_name
 
+                        add_timing(
+                            timings,
+                            f"train_eval_{modality}_{model_name}_thr_{threshold_label}",
+                            t_model,
+                            details=f"backend={summary_row['backend']}",
+                        )
+                    except Exception as exc:
+                        errors.append(
+                            {
+                                "stage": "model_training",
+                                "modality": modality,
+                                "model": model_name,
+                                "feature_threshold": float(threshold),
+                                "error": str(exc),
+                                "traceback": traceback.format_exc(),
+                            }
+                        )
+                        add_timing(timings, f"train_eval_{modality}_{model_name}_thr_{threshold_label}", t_model, details="failed")
+
+            if modality in best_contexts_by_modality:
+                best_contexts_by_modality[modality]["selected_matrix"].to_parquet(
+                    dirs["sample_level"] / f"{modality}_selected_matrix.parquet",
+                    index=False,
+                )
+                append_coverage_rows(
+                    hash_coverage_rows,
+                    label_coverage_rows,
+                    modality,
+                    "selected_matrix",
+                    best_contexts_by_modality[modality]["selected_matrix"],
+                    "target_label",
+                )
+
+            selection_scope["modalities"][modality] = modality_scope
             add_timing(timings, f"modality_total_{modality}", modality_start, details="completed")
         except Exception as exc:
             errors.append({"stage": "modality_pipeline", "modality": modality, "error": str(exc), "traceback": traceback.format_exc()})
+            selection_scope["modalities"][modality] = modality_scope
             add_timing(timings, f"modality_total_{modality}", modality_start, details="failed")
 
     (dirs["feature_selection"] / "feature_selection_data_scope.json").write_text(json.dumps(selection_scope, indent=2), encoding="utf-8")
 
     unimodal_summary_df = pd.DataFrame(unimodal_summary_rows)
+    best_unimodal_row: Optional[pd.Series] = None
     if not unimodal_summary_df.empty:
         unimodal_summary_df = unimodal_summary_df.sort_values(
-            ["val_macro_f1", "val_balanced_accuracy", "modality", "model"],
-            ascending=[False, False, True, True],
+            [
+                "val_macro_f1_supported_labels",
+                "val_balanced_accuracy_supported_labels",
+                "val_macro_f1_all_labels",
+                "val_balanced_accuracy_all_labels",
+                "modality",
+                "model",
+            ],
+            ascending=[False, False, False, False, True, True],
         )
         unimodal_summary_df.to_csv(dirs["metrics"] / "unimodal_multiclass_metrics_summary.csv", index=False)
+        best_unimodal_row = unimodal_summary_df.iloc[0].copy()
 
     fusion_success = False
     fusion_reason = ""
@@ -1555,24 +1807,29 @@ def main() -> None:
     fusion_val = pd.DataFrame()
     fusion_test = pd.DataFrame()
     fusion_selected_models: List[Dict[str, Any]] = []
+    fusion_val_metrics: Dict[str, Any] = {}
+    fusion_test_metrics: Dict[str, Any] = {}
+    primary_result_type = "unimodal"
+    primary_result_summary: Dict[str, Any] = (
+        json.loads(pd.DataFrame([best_unimodal_row]).to_json(orient="records"))[0]
+        if best_unimodal_row is not None
+        else {}
+    )
 
     if not unimodal_summary_df.empty:
         selected_for_fusion: Dict[str, Dict[str, Any]] = {}
         for modality in modalities:
-            subset = unimodal_summary_df[unimodal_summary_df["modality"] == modality]
-            if subset.empty:
-                continue
-            best_row = subset.sort_values(["val_macro_f1", "val_balanced_accuracy"], ascending=[False, False]).iloc[0]
-            key = f"{modality}::{best_row['model']}"
-            if key in selected_prob_frames:
-                selected_for_fusion[modality] = selected_prob_frames[key]
+            if modality in best_payloads_by_modality:
+                payload = best_payloads_by_modality[modality]
+                selected_for_fusion[modality] = payload
                 fusion_selected_models.append(
                     {
                         "modality": modality,
-                        "model": str(best_row["model"]),
-                        "val_macro_f1": float(best_row["val_macro_f1"]),
-                        "val_balanced_accuracy": float(best_row["val_balanced_accuracy"]),
-                        "best_iteration": int(best_row["best_iteration"]),
+                        "model": str(payload["model"]),
+                        "feature_threshold": float(payload["feature_threshold"]),
+                        "val_macro_f1_supported_labels": float(payload["selection_score"]),
+                        "val_balanced_accuracy_supported_labels": float(payload["secondary_score"]),
+                        "best_iteration": int(payload["best_iteration"]),
                     }
                 )
 
@@ -1588,7 +1845,7 @@ def main() -> None:
                     modality = str(item["modality"])
                     model_name = str(item["model"])
                     payload = selected_for_fusion[modality]
-                    context = modality_contexts[modality]
+                    context = best_contexts_by_modality[modality]
 
                     train_oof_df, _fold_class_union = generate_multiclass_oof_predictions(
                         train_df=context["train_df"],
@@ -1651,30 +1908,57 @@ def main() -> None:
                 append_coverage_rows(hash_coverage_rows, label_coverage_rows, "__fusion__", "test", fusion_test.rename(columns={"y_true": "target_label"}), "target_label")
 
                 fusion_feature_cols = [col for col in fusion_train_oof.columns if col not in {"hash", "arch", "split", "source_label", "y_true"}]
-                fusion_model_val = LogisticRegression(max_iter=3000, class_weight="balanced", multi_class="multinomial", solver="lbfgs")
-                fusion_model_val.fit(fusion_train_oof[fusion_feature_cols].fillna(0.0), fusion_train_oof["y_true"].astype(str))
+                fusion_train_weights_map = compute_class_weight_map(fusion_train_oof["y_true"].astype(str))
+                fusion_train_weights = compute_sample_weights(fusion_train_oof["y_true"].astype(str), fusion_train_weights_map)
+                fusion_model_val = LogisticRegression(max_iter=3000, multi_class="multinomial", solver="lbfgs")
+                fusion_model_val.fit(
+                    fusion_train_oof[fusion_feature_cols].fillna(0.0),
+                    fusion_train_oof["y_true"].astype(str),
+                    sample_weight=fusion_train_weights,
+                )
                 val_pred = fusion_model_val.predict(fusion_val[fusion_feature_cols].fillna(0.0)).astype(str)
                 val_class_labels = [str(label) for label in fusion_model_val.classes_]
                 val_proba = np.asarray(fusion_model_val.predict_proba(fusion_val[fusion_feature_cols].fillna(0.0)))
 
-                fusion_val_metrics, fusion_val_class_df, fusion_val_conf_df = compute_multiclass_metrics_bundle(fusion_val["y_true"].astype(str), val_pred)
+                fusion_val_metrics, fusion_val_class_df, fusion_val_conf_df = compute_multiclass_metrics_bundle(
+                    fusion_val["y_true"].astype(str),
+                    val_pred,
+                    train_label_counts=train_label_counts,
+                    label_bucket_map=label_bucket_map,
+                )
                 (dirs["fusion"] / "fusion_multiclass_val_metrics.json").write_text(json.dumps(fusion_val_metrics, indent=2), encoding="utf-8")
                 fusion_val_class_df.to_csv(dirs["fusion"] / "fusion_multiclass_val_per_class_metrics.csv", index=False)
                 fusion_val_conf_df.to_csv(dirs["fusion"] / "fusion_multiclass_val_confusion_matrix.csv")
+                build_targeted_confusion_report(fusion_val_conf_df).to_csv(dirs["fusion"] / "fusion_multiclass_val_targeted_confusions.csv", index=False)
                 save_multiclass_predictions(dirs["fusion"] / "fusion_multiclass_val_predictions.csv", fusion_val.rename(columns={"y_true": "target_label"}), val_pred, val_proba, val_class_labels)
 
                 fusion_train_plus_val = pd.concat([fusion_train_oof, fusion_val], ignore_index=True)
                 fusion_train_plus_val.to_csv(dirs["fusion"] / "fusion_train_plus_val_matrix.csv", index=False)
-                fusion_model_final = LogisticRegression(max_iter=3000, class_weight="balanced", multi_class="multinomial", solver="lbfgs")
-                fusion_model_final.fit(fusion_train_plus_val[fusion_feature_cols].fillna(0.0), fusion_train_plus_val["y_true"].astype(str))
+                fusion_train_plus_val_weights_map = compute_class_weight_map(fusion_train_plus_val["y_true"].astype(str))
+                fusion_train_plus_val_weights = compute_sample_weights(
+                    fusion_train_plus_val["y_true"].astype(str),
+                    fusion_train_plus_val_weights_map,
+                )
+                fusion_model_final = LogisticRegression(max_iter=3000, multi_class="multinomial", solver="lbfgs")
+                fusion_model_final.fit(
+                    fusion_train_plus_val[fusion_feature_cols].fillna(0.0),
+                    fusion_train_plus_val["y_true"].astype(str),
+                    sample_weight=fusion_train_plus_val_weights,
+                )
                 test_pred = fusion_model_final.predict(fusion_test[fusion_feature_cols].fillna(0.0)).astype(str)
                 test_class_labels = [str(label) for label in fusion_model_final.classes_]
                 test_proba = np.asarray(fusion_model_final.predict_proba(fusion_test[fusion_feature_cols].fillna(0.0)))
 
-                fusion_test_metrics, fusion_test_class_df, fusion_test_conf_df = compute_multiclass_metrics_bundle(fusion_test["y_true"].astype(str), test_pred)
+                fusion_test_metrics, fusion_test_class_df, fusion_test_conf_df = compute_multiclass_metrics_bundle(
+                    fusion_test["y_true"].astype(str),
+                    test_pred,
+                    train_label_counts=train_label_counts,
+                    label_bucket_map=label_bucket_map,
+                )
                 (dirs["fusion"] / "fusion_multiclass_test_metrics.json").write_text(json.dumps(fusion_test_metrics, indent=2), encoding="utf-8")
                 fusion_test_class_df.to_csv(dirs["fusion"] / "fusion_multiclass_per_class_metrics.csv", index=False)
                 fusion_test_conf_df.to_csv(dirs["fusion"] / "fusion_multiclass_confusion_matrix.csv")
+                build_targeted_confusion_report(fusion_test_conf_df).to_csv(dirs["fusion"] / "fusion_multiclass_test_targeted_confusions.csv", index=False)
                 save_multiclass_predictions(dirs["fusion"] / "fusion_multiclass_test_predictions.csv", fusion_test.rename(columns={"y_true": "target_label"}), test_pred, test_proba, test_class_labels)
 
                 save_pickle_object(fusion_model_final, dirs["fusion"] / "fusion_multiclass_model.pkl")
@@ -1682,6 +1966,26 @@ def main() -> None:
                 coverage_report = build_fusion_coverage_report(manifest_df, selected_payloads, fusion_train_oof, fusion_val, fusion_test, fusion_selected_models)
                 (dirs["coverage"] / "fusion_coverage_report.json").write_text(json.dumps(coverage_report, indent=2), encoding="utf-8")
                 fusion_success = True
+                if best_unimodal_row is not None:
+                    best_unimodal_tuple = (
+                        float(best_unimodal_row["val_macro_f1_supported_labels"]),
+                        float(best_unimodal_row["val_balanced_accuracy_supported_labels"]),
+                        float(best_unimodal_row["val_macro_f1_all_labels"]),
+                        float(best_unimodal_row["val_balanced_accuracy_all_labels"]),
+                    )
+                    fusion_tuple = (
+                        float(fusion_val_metrics["macro_f1_supported_labels"]),
+                        float(fusion_val_metrics["balanced_accuracy_supported_labels"]),
+                        float(fusion_val_metrics["macro_f1_all_labels"]),
+                        float(fusion_val_metrics["balanced_accuracy_all_labels"]),
+                    )
+                    if fusion_tuple > best_unimodal_tuple:
+                        primary_result_type = "fusion"
+                        primary_result_summary = {
+                            "val_metrics": fusion_val_metrics,
+                            "test_metrics": fusion_test_metrics,
+                            "selected_models": fusion_selected_models,
+                        }
             except Exception as exc:
                 fusion_reason = str(exc)
                 errors.append({"stage": "late_fusion", "error": str(exc), "traceback": traceback.format_exc()})
@@ -1705,6 +2009,8 @@ def main() -> None:
         "labels_absent_from_train_but_present_in_test": sorted(
             set(manifest_df.loc[manifest_df["split"] == "test", "target_label"].astype(str)) - set(manifest_df.loc[manifest_df["split"] == "train", "target_label"].astype(str))
         ),
+        "train_label_counts": train_label_counts,
+        "train_label_buckets": label_bucket_map,
     }
     (dirs["coverage"] / "multiclass_label_coverage_report.json").write_text(json.dumps(label_coverage_report, indent=2), encoding="utf-8")
 
@@ -1727,12 +2033,26 @@ def main() -> None:
         "fusion_reason": fusion_reason,
         "result_dir": str(result_root),
         "best_unimodal": (
-            unimodal_summary_df.sort_values(["test_macro_f1", "test_balanced_accuracy"], ascending=[False, False]).iloc[0].to_dict()
-            if not unimodal_summary_df.empty
+            json.loads(pd.DataFrame([best_unimodal_row]).to_json(orient="records"))[0]
+            if best_unimodal_row is not None
             else None
         ),
+        "primary_result_type": primary_result_type,
+        "primary_result_summary": primary_result_summary,
+        "fusion_val_metrics": fusion_val_metrics,
+        "fusion_test_metrics": fusion_test_metrics,
     }
     (dirs["logs"] / "run_summary.json").write_text(json.dumps(run_summary, indent=2), encoding="utf-8")
+    (dirs["metrics"] / "primary_result_summary.json").write_text(
+        json.dumps(
+            {
+                "primary_result_type": primary_result_type,
+                "primary_result_summary": primary_result_summary,
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
 
     print("\n[DONE] Stage 2 native multiclass pipeline finished.")
     print(f"[DONE] Result folder: {result_root}")

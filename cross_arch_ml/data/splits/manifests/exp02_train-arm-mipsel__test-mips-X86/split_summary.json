@@ -1,0 +1,35 @@
+{
+  "experiment_id": "exp02",
+  "train_arch_pair": "arm,mipsel",
+  "test_arch_pair": "mips,X86",
+  "rows_train": 8872,
+  "rows_val": 2218,
+  "rows_test": 9184,
+  "rows_total": 20274,
+  "unique_hash_total": 20274,
+  "hash_overlap_removed": 0,
+  "split_method": "pooled_min1_plus_stratified",
+  "labels_present_in_train": [
+    "Agent",
+    "Benign",
+    "DarkNexus",
+    "Gafgyt",
+    "Generic",
+    "Mirai",
+    "Rudedevil",
+    "Tsunami",
+    "Unknown"
+  ],
+  "labels_missing_from_train_but_present_in_test": [],
+  "labels_missing_from_val": [
+    "Rudedevil"
+  ],
+  "supported_train_labels": [
+    "Benign",
+    "DarkNexus",
+    "Gafgyt",
+    "Generic",
+    "Mirai",
+    "Unknown"
+  ]
+}

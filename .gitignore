@@ -10,7 +10,9 @@
 # ============================================================================
 !/src/
 !/cross_arch_ml/
-
+cross_arch_ml/results/*
+!cross_arch_ml/results/stage2_2multiclass_all_experiments_comparison/
+cross_arch_ml/tmp/
 # ============================================================================
 # EXPLICITLY ALLOWED FILES
 # ============================================================================

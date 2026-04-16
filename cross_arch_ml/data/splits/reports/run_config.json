@@ -1,0 +1,29 @@
+{
+  "base_path": "C:\\Users\\yuvra\\Downloads\\CIC 2026",
+  "output_root": "C:\\Users\\yuvra\\Downloads\\CIC 2026\\cross_arch_ml\\data\\splits",
+  "architectures": [
+    "arm",
+    "mips",
+    "mipsel",
+    "X86"
+  ],
+  "modalities": [
+    "pcap",
+    "sar",
+    "strace"
+  ],
+  "val_ratio": 0.2,
+  "random_seed": 42,
+  "min_modalities": 1,
+  "drop_unknown_labels": false,
+  "unknown_labels": [
+    "unknown"
+  ],
+  "sample_index_stats": {
+    "raw_rows": 57486,
+    "arch_hash_conflicts_dropped": 0,
+    "unknown_labels_dropped": 0,
+    "sample_index_rows": 20274
+  },
+  "recommended_experiment_id": "exp02"
+}

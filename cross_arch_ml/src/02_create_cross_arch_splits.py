@@ -5,9 +5,10 @@ import json
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import duckdb
+import numpy as np
 import pandas as pd
 from sklearn.model_selection import train_test_split
 
@@ -248,46 +249,206 @@ def safe_train_val_split(
         return df.copy(), df.iloc[0:0].copy(), "all_train_small"
 
     class_counts = df["malwarefamily"].value_counts(dropna=False)
-    rare_labels = class_counts[class_counts < 2].index
+    forced_train_labels = class_counts[class_counts < 2].index
 
-    forced_train_df = df[df["malwarefamily"].isin(rare_labels)].copy()
-    split_df = df[~df["malwarefamily"].isin(rare_labels)].copy()
+    forced_train_df = df[df["malwarefamily"].isin(forced_train_labels)].copy()
+    split_df = df[~df["malwarefamily"].isin(forced_train_labels)].copy()
 
     if split_df.empty:
         return forced_train_df, df.iloc[0:0].copy(), "all_train_rare_classes"
 
-    n_val = int(round(len(split_df) * val_ratio))
+    eligible_label_count = int(split_df["malwarefamily"].nunique(dropna=False))
+    n_val = int(round(len(df) * val_ratio))
     n_val = max(1, n_val)
-    n_val = min(n_val, len(split_df) - 1)
+    n_val = max(n_val, eligible_label_count)
+    n_val = min(n_val, len(df) - 1)
+    n_val = min(n_val, len(split_df))
 
     if n_val <= 0:
         train_df = pd.concat([forced_train_df, split_df], ignore_index=True)
         return train_df, df.iloc[0:0].copy(), "all_train_no_room"
 
-    test_size = n_val / len(split_df)
+    initial_val = split_df.groupby("malwarefamily", dropna=False, group_keys=False).sample(
+        n=1,
+        random_state=random_seed,
+    )
+    remaining_df = split_df.drop(index=initial_val.index, errors="ignore").copy()
+    initial_val = initial_val.reset_index(drop=True)
+    remaining_needed = max(0, n_val - len(initial_val))
 
-    try:
-        train_part, val_part = train_test_split(
-            split_df,
-            test_size=test_size,
-            random_state=random_seed,
-            stratify=split_df["malwarefamily"],
-        )
-        method = "stratified"
-    except ValueError:
-        train_part, val_part = train_test_split(
-            split_df,
-            test_size=test_size,
-            random_state=random_seed,
-            shuffle=True,
-            stratify=None,
-        )
-        method = "random_fallback"
+    if remaining_needed <= 0 or remaining_df.empty:
+        train_df = pd.concat([forced_train_df, remaining_df], ignore_index=True)
+        val_df = initial_val.copy()
+        method = "pooled_min1_per_label"
+    else:
+        remaining_counts = remaining_df["malwarefamily"].value_counts(dropna=False)
+        extra_forced_train_labels = remaining_counts[remaining_counts < 2].index
+        extra_forced_train_df = remaining_df[remaining_df["malwarefamily"].isin(extra_forced_train_labels)].copy()
+        extra_split_df = remaining_df[~remaining_df["malwarefamily"].isin(extra_forced_train_labels)].copy()
 
-    train_df = pd.concat([forced_train_df, train_part], ignore_index=True)
+        if extra_split_df.empty:
+            extra_train_df = extra_forced_train_df.copy()
+            extra_val_df = extra_split_df.copy()
+            method = "pooled_min1_per_label_no_extra_room"
+        else:
+            remaining_needed = min(remaining_needed, max(0, len(extra_split_df) - 1))
+            if remaining_needed <= 0:
+                extra_train_df = pd.concat([extra_forced_train_df, extra_split_df], ignore_index=True)
+                extra_val_df = extra_split_df.iloc[0:0].copy()
+                method = "pooled_min1_per_label"
+            else:
+                test_size = remaining_needed / len(extra_split_df)
+                try:
+                    extra_train_df, extra_val_df = train_test_split(
+                        extra_split_df,
+                        test_size=test_size,
+                        random_state=random_seed,
+                        stratify=extra_split_df["malwarefamily"],
+                    )
+                    method = "pooled_min1_plus_stratified"
+                except ValueError:
+                    extra_train_df, extra_val_df = train_test_split(
+                        extra_split_df,
+                        test_size=test_size,
+                        random_state=random_seed,
+                        shuffle=True,
+                        stratify=None,
+                    )
+                    method = "pooled_min1_plus_random_fallback"
+                extra_train_df = pd.concat([extra_forced_train_df, extra_train_df], ignore_index=True)
+
+        train_df = pd.concat([forced_train_df, extra_train_df], ignore_index=True)
+        val_df = pd.concat([initial_val, extra_val_df], ignore_index=True)
+
     train_df = train_df.sample(frac=1.0, random_state=random_seed).reset_index(drop=True)
-    val_df = val_part.sample(frac=1.0, random_state=random_seed).reset_index(drop=True)
+    val_df = val_df.sample(frac=1.0, random_state=random_seed).reset_index(drop=True)
     return train_df, val_df, method
+
+
+def label_support_bucket(train_count: int) -> str:
+    if train_count < 3:
+        return "unsupported"
+    if train_count < 10:
+        return "few_shot"
+    return "supported"
+
+
+def build_experiment_label_support(manifest_df: pd.DataFrame) -> pd.DataFrame:
+    counts_df = (
+        manifest_df.groupby(["split", "malwarefamily"], dropna=False)
+        .size()
+        .reset_index(name="row_count")
+    )
+    pivot = (
+        counts_df.pivot_table(
+            index="malwarefamily",
+            columns="split",
+            values="row_count",
+            fill_value=0,
+        )
+        .reset_index()
+    )
+    pivot.columns.name = None
+    for col in ("train", "val", "test"):
+        if col not in pivot.columns:
+            pivot[col] = 0
+
+    pivot = pivot.rename(columns={"malwarefamily": "label"})
+    for col in ("train", "val", "test"):
+        pivot[col] = pivot[col].astype(int)
+    pivot["train_present"] = pivot["train"] > 0
+    pivot["val_present"] = pivot["val"] > 0
+    pivot["test_present"] = pivot["test"] > 0
+    pivot["missing_from_train_but_present_in_test"] = (~pivot["train_present"]) & pivot["test_present"]
+    pivot["missing_from_val"] = ~pivot["val_present"]
+    pivot["shared_between_train_and_test"] = pivot["train_present"] & pivot["test_present"]
+    pivot["train_support_bucket"] = pivot["train"].map(label_support_bucket)
+    return pivot.sort_values(["label"]).reset_index(drop=True)
+
+
+def build_experiment_modality_support(
+    manifest_df: pd.DataFrame,
+    modalities: Sequence[str],
+) -> pd.DataFrame:
+    rows: List[Dict[str, Any]] = []
+    all_modalities_count = len(modalities)
+    for split_name, split_df in manifest_df.groupby("split", dropna=False):
+        for label, label_df in split_df.groupby("malwarefamily", dropna=False):
+            row: Dict[str, Any] = {
+                "split": str(split_name),
+                "label": str(label),
+                "row_count": int(len(label_df)),
+                "avg_modality_count": round(float(label_df["modality_count"].mean()), 6),
+                "all_modalities_rate": round(float((label_df["modality_count"] == all_modalities_count).mean()), 6),
+            }
+            for modality in modalities:
+                has_col = f"has_{modality}"
+                if has_col in label_df.columns:
+                    row[f"rows_with_{modality}"] = int(label_df[has_col].sum())
+                    row[f"rate_with_{modality}"] = round(float(label_df[has_col].mean()), 6)
+                else:
+                    row[f"rows_with_{modality}"] = 0
+                    row[f"rate_with_{modality}"] = 0.0
+            rows.append(row)
+    return pd.DataFrame(rows).sort_values(["split", "label"]).reset_index(drop=True)
+
+
+def compute_experiment_recommendation_row(
+    experiment: "Experiment",
+    manifest_df: pd.DataFrame,
+    label_support_df: pd.DataFrame,
+    modalities: Sequence[str],
+) -> Dict[str, Any]:
+    shared_df = label_support_df[label_support_df["shared_between_train_and_test"]].copy()
+    unseen_test_df = label_support_df[label_support_df["missing_from_train_but_present_in_test"]].copy()
+    all_modalities_count = len(modalities)
+    return {
+        "experiment_id": experiment.experiment_id,
+        "train_arch_pair": experiment.train_pair_csv,
+        "test_arch_pair": ",".join(experiment.test_arches),
+        "unseen_test_label_count": int(len(unseen_test_df)),
+        "unseen_test_labels": ",".join(unseen_test_df["label"].astype(str).tolist()),
+        "shared_label_count": int(len(shared_df)),
+        "shared_label_min_train_count": int(shared_df["train"].min()) if not shared_df.empty else 0,
+        "shared_label_test_support": int(shared_df["test"].sum()) if not shared_df.empty else 0,
+        "labels_missing_from_val_count": int(label_support_df["missing_from_val"].sum()),
+        "avg_modality_count": round(float(manifest_df["modality_count"].mean()), 6),
+        "all_modalities_rate": round(float((manifest_df["modality_count"] == all_modalities_count).mean()), 6),
+    }
+
+
+def build_all_modalities_label_support(
+    sample_index: pd.DataFrame,
+    experiments: Sequence["Experiment"],
+    modalities: Sequence[str],
+) -> pd.DataFrame:
+    full_df = sample_index[sample_index["modality_count"] == len(modalities)].copy()
+    rows: List[Dict[str, Any]] = []
+    for experiment in experiments:
+        train_pool = full_df[full_df["arch"].isin(experiment.train_arches)].copy()
+        test_pool = full_df[full_df["arch"].isin(experiment.test_arches)].copy()
+        overlap_hashes = set(train_pool["hash"]).intersection(set(test_pool["hash"]))
+        if overlap_hashes:
+            train_pool = train_pool[~train_pool["hash"].isin(overlap_hashes)].copy()
+            test_pool = test_pool[~test_pool["hash"].isin(overlap_hashes)].copy()
+        train_counts = train_pool["malwarefamily"].astype(str).value_counts()
+        test_counts = test_pool["malwarefamily"].astype(str).value_counts()
+        labels = sorted(set(train_counts.index.tolist()) | set(test_counts.index.tolist()))
+        for label in labels:
+            train_count = int(train_counts.get(label, 0))
+            test_count = int(test_counts.get(label, 0))
+            rows.append(
+                {
+                    "experiment_id": experiment.experiment_id,
+                    "train_arch_pair": experiment.train_pair_csv,
+                    "test_arch_pair": ",".join(experiment.test_arches),
+                    "label": label,
+                    "train_count_all_modalities": train_count,
+                    "test_count_all_modalities": test_count,
+                    "missing_from_train_but_present_in_test_all_modalities": train_count == 0 and test_count > 0,
+                }
+            )
+    return pd.DataFrame(rows).sort_values(["experiment_id", "label"]).reset_index(drop=True)
 
 
 @dataclass(frozen=True)
@@ -344,30 +505,19 @@ def build_manifest_for_experiment(
         train_pool = train_pool[~train_pool["hash"].isin(overlap_hashes)].copy()
         test_pool = test_pool[~test_pool["hash"].isin(overlap_hashes)].copy()
 
-    train_parts: List[pd.DataFrame] = []
-    val_parts: List[pd.DataFrame] = []
-    split_methods: Dict[str, str] = {}
-
-    for offset, arch in enumerate(experiment.train_arches):
-        arch_df = train_pool[train_pool["arch"] == arch].copy()
-        arch_train, arch_val, method = safe_train_val_split(
-            df=arch_df,
-            val_ratio=val_ratio,
-            random_seed=random_seed + offset,
-        )
-        split_methods[arch] = method
-        if not arch_train.empty:
-            train_parts.append(arch_train.assign(split="train"))
-        if not arch_val.empty:
-            val_parts.append(arch_val.assign(split="val"))
+    pooled_train_df, pooled_val_df, split_method = safe_train_val_split(
+        df=train_pool,
+        val_ratio=val_ratio,
+        random_seed=random_seed,
+    )
 
     test_df = test_pool.assign(split="test")
 
     frames: List[pd.DataFrame] = []
-    if train_parts:
-        frames.append(pd.concat(train_parts, ignore_index=True))
-    if val_parts:
-        frames.append(pd.concat(val_parts, ignore_index=True))
+    if not pooled_train_df.empty:
+        frames.append(pooled_train_df.assign(split="train"))
+    if not pooled_val_df.empty:
+        frames.append(pooled_val_df.assign(split="val"))
     if not test_df.empty:
         frames.append(test_df)
 
@@ -394,7 +544,7 @@ def build_manifest_for_experiment(
         "rows_total": int(len(manifest_df)),
         "unique_hash_total": int(manifest_df["hash"].nunique()),
         "hash_overlap_removed": int(len(overlap_hashes)),
-        "split_methods": split_methods,
+        "split_method": split_method,
     }
 
     return manifest_df, overlap_hashes, stats
@@ -461,6 +611,8 @@ def write_experiment_outputs(
     manifest_df: pd.DataFrame,
     overlap_hashes: Sequence[str],
     stats: Dict[str, object],
+    label_support_df: pd.DataFrame,
+    modality_support_df: pd.DataFrame,
 ) -> None:
     exp_dir = (
         output_root
@@ -480,6 +632,8 @@ def write_experiment_outputs(
 
     summary_path = exp_dir / "split_summary.json"
     summary_path.write_text(json.dumps(stats, indent=2), encoding="utf-8")
+    label_support_df.to_csv(exp_dir / "experiment_label_support.csv", index=False)
+    modality_support_df.to_csv(exp_dir / "experiment_modality_support.csv", index=False)
 
 
 def parse_args() -> argparse.Namespace:
@@ -608,6 +762,7 @@ def main() -> None:
 
     all_manifests: List[pd.DataFrame] = []
     summary_rows: List[Dict[str, object]] = []
+    recommendation_rows: List[Dict[str, Any]] = []
 
     for experiment in experiments:
         print(
@@ -620,6 +775,16 @@ def main() -> None:
             val_ratio=float(args.val_ratio),
             random_seed=int(args.random_seed),
         )
+        label_support_df = build_experiment_label_support(manifest_df)
+        modality_support_df = build_experiment_modality_support(manifest_df, modalities)
+        stats["labels_present_in_train"] = label_support_df.loc[label_support_df["train_present"], "label"].astype(str).tolist()
+        stats["labels_missing_from_train_but_present_in_test"] = label_support_df.loc[
+            label_support_df["missing_from_train_but_present_in_test"], "label"
+        ].astype(str).tolist()
+        stats["labels_missing_from_val"] = label_support_df.loc[label_support_df["missing_from_val"], "label"].astype(str).tolist()
+        stats["supported_train_labels"] = label_support_df.loc[
+            label_support_df["train_support_bucket"] == "supported", "label"
+        ].astype(str).tolist()
 
         validate_manifest_integrity(manifest_df=manifest_df, experiment=experiment)
 
@@ -629,10 +794,20 @@ def main() -> None:
             manifest_df=manifest_df,
             overlap_hashes=overlap_hashes,
             stats=stats,
+            label_support_df=label_support_df,
+            modality_support_df=modality_support_df,
         )
 
         all_manifests.append(manifest_df)
         summary_rows.append(stats)
+        recommendation_rows.append(
+            compute_experiment_recommendation_row(
+                experiment=experiment,
+                manifest_df=manifest_df,
+                label_support_df=label_support_df,
+                modalities=modalities,
+            )
+        )
 
     if not all_manifests:
         raise RuntimeError("No manifest rows were produced for any experiment.")
@@ -644,6 +819,23 @@ def main() -> None:
     summary_df = pd.DataFrame(summary_rows)
     summary_path = output_root / "reports" / "experiment_split_summary.csv"
     summary_df.to_csv(summary_path, index=False)
+    recommendation_df = pd.DataFrame(recommendation_rows)
+    recommendation_df = recommendation_df.sort_values(
+        [
+            "unseen_test_label_count",
+            "shared_label_min_train_count",
+            "shared_label_test_support",
+            "all_modalities_rate",
+            "experiment_id",
+        ],
+        ascending=[True, False, False, False, True],
+    ).reset_index(drop=True)
+    recommendation_df["recommendation_rank"] = np.arange(1, len(recommendation_df) + 1)
+    recommendation_path = output_root / "reports" / "experiment_recommendations.csv"
+    recommendation_df.to_csv(recommendation_path, index=False)
+    all_modalities_support_df = build_all_modalities_label_support(sample_index, experiments, modalities)
+    all_modalities_support_path = output_root / "reports" / "all_modalities_label_support.csv"
+    all_modalities_support_df.to_csv(all_modalities_support_path, index=False)
 
     run_config = {
         "base_path": str(base_path),
@@ -656,6 +848,7 @@ def main() -> None:
         "drop_unknown_labels": bool(args.drop_unknown_labels),
         "unknown_labels": list(args.unknown_labels),
         "sample_index_stats": sample_index_stats,
+        "recommended_experiment_id": str(recommendation_df.iloc[0]["experiment_id"]) if not recommendation_df.empty else None,
     }
     run_config_path = output_root / "reports" / "run_config.json"
     run_config_path.write_text(json.dumps(run_config, indent=2), encoding="utf-8")
@@ -664,6 +857,8 @@ def main() -> None:
     print(f"[DONE] Sample index: {sample_index_path}")
     print(f"[DONE] Master manifest: {master_manifest_path}")
     print(f"[DONE] Experiment summary: {summary_path}")
+    print(f"[DONE] Experiment recommendations: {recommendation_path}")
+    print(f"[DONE] All-modalities label support: {all_modalities_support_path}")
 
 
 if __name__ == "__main__":
